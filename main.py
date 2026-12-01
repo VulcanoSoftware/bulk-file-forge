@@ -7,10 +7,177 @@ import random
 import string
 import threading
 import subprocess
+import base64
+import struct
+import zlib
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
+
+
+def _hex_to_rgb(color: str) -> tuple:
+    return tuple(int(color[i : i + 2], 16) for i in (1, 3, 5))
+
+
+def _mix(c1: tuple, c2: tuple, t: float) -> tuple:
+    return tuple(int(round(a + (b - a) * t)) for a, b in zip(c1, c2))
+
+
+def _point_in_poly(px: float, py: float, pts: tuple) -> bool:
+    inside = False
+    j = len(pts) - 2
+    for i in range(0, len(pts), 2):
+        xi, yi = pts[i], pts[i + 1]
+        xj, yj = pts[j], pts[j + 1]
+        if (yi > py) != (yj > py) and px < (xj - xi) * (py - yi) / (yj - yi) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+_BOLT_POINTS = (
+    0.58, 0.04, 0.24, 0.56, 0.47, 0.56,
+    0.36, 0.96, 0.76, 0.40, 0.52, 0.40, 0.70, 0.04,
+)
+
+
+def _glyph_bolt(x, y, s):
+    return _point_in_poly(x / s, y / s, _BOLT_POINTS)
+
+
+def _glyph_folder(x, y, s):
+    u, v = x / s, y / s
+    tab = 0.14 <= u <= 0.46 and 0.20 <= v <= 0.34
+    body = 0.14 <= u <= 0.86 and 0.30 <= v <= 0.80
+    return tab or body
+
+
+def _glyph_file(x, y, s):
+    u, v = x / s, y / s
+    if not (0.24 <= u <= 0.76 and 0.12 <= v <= 0.88):
+        return False
+    return not (u > 0.60 and v < 0.26 and (u - 0.60) + (0.26 - v) > 0.14)
+
+
+def _glyph_chart(x, y, s):
+    u, v = x / s, y / s
+    if v > 0.86 or v < 0.10:
+        return False
+    if 0.16 <= u <= 0.30:
+        return v >= 0.54
+    if 0.43 <= u <= 0.57:
+        return v >= 0.34
+    if 0.70 <= u <= 0.84:
+        return v >= 0.16
+    return False
+
+
+def _png_photo_data(width: int, height: int, pixel_fn) -> str:
+    raw = bytearray()
+    for y in range(height):
+        raw.append(0)
+        for x in range(width):
+            raw.extend(pixel_fn(x, y))
+
+    def _chunk(tag: bytes, payload: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(payload))
+            + tag
+            + payload
+            + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+        )
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", header)
+        + _chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+        + _chunk(b"IEND", b"")
+    )
+    return base64.b64encode(png).decode("ascii")
+
+
+def _render_banner_data(width: int, height: int) -> str:
+    top = _hex_to_rgb("#101d3d")
+    bottom = _hex_to_rgb("#0a1226")
+    orbs = (
+        (0.14, 0.60, 0.85, (0, 240, 255)),
+        (0.50, 0.25, 0.75, (99, 102, 241)),
+        (0.88, 0.75, 0.90, (192, 132, 252)),
+    )
+    radius = min(22, height // 4)
+
+    def pixel(x, y):
+        r, g, b = _mix(top, bottom, y / max(1, height - 1))
+        if x % 36 == 0 or y % 26 == 0:
+            r += 5
+            g += 16
+            b += 22
+        fx, fy = x / width, y / height
+        for ox, oy, osize, oc in orbs:
+            dx = (fx - ox) * (width / height)
+            dy = fy - oy
+            d = math.sqrt(dx * dx + dy * dy) / osize
+            if d < 1.0:
+                k = (1.0 - d) ** 2 * 0.85
+                r += oc[0] * k
+                g += oc[1] * k
+                b += oc[2] * k
+        if min(x, y, width - 1 - x, height - 1 - y) < 2:
+            r, g, b = _mix((r, g, b), (0, 240, 255), 0.30)
+        a = 255
+        near_x = min(x, width - 1 - x)
+        near_y = min(y, height - 1 - y)
+        if near_x < radius and near_y < radius:
+            dx2 = radius - near_x - 0.5
+            dy2 = radius - near_y - 0.5
+            if dx2 * dx2 + dy2 * dy2 > radius * radius:
+                a = 0
+        return (min(255, int(r)), min(255, int(g)), min(255, int(b)), a)
+
+    return _png_photo_data(width, height, pixel)
+
+
+def _render_icon_data(accent_hex: str, glyph, size: int = 28) -> str:
+    base = _hex_to_rgb(accent_hex)
+    hi = _mix(base, (255, 255, 255), 0.45)
+    lo = _mix(base, (0, 0, 0), 0.35)
+    radius = size // 3
+
+    def base_pixel(x, y):
+        r, g, b = _mix(hi, lo, (x + y) / (2 * (size - 1)))
+        if glyph(x, y, size):
+            r = g = b = 255
+        a = 255
+        near_x = min(x, size - 1 - x)
+        near_y = min(y, size - 1 - y)
+        if near_x < radius and near_y < radius:
+            dx2 = radius - near_x - 0.5
+            dy2 = radius - near_y - 0.5
+            if dx2 * dx2 + dy2 * dy2 > radius * radius:
+                a = 0
+        return (r, g, b, a)
+
+    def pixel(x, y):
+        rs = gs = bs = total_a = 0
+        for sx in (0.25, 0.75):
+            for sy in (0.25, 0.75):
+                r, g, b, a = base_pixel(x + sx - 0.5, y + sy - 0.5)
+                rs += r * a
+                gs += g * a
+                bs += b * a
+                total_a += a
+        if total_a == 0:
+            return (0, 0, 0, 0)
+        return (
+            int(rs / total_a),
+            int(gs / total_a),
+            int(bs / total_a),
+            int(total_a / 4),
+        )
+
+    return _png_photo_data(size, size, pixel)
 
 
 class RoundedCard(tk.Canvas):
@@ -121,7 +288,7 @@ class NeonProgressBar(tk.Canvas):
     def __init__(self, parent, bg_card: str, trough: str, fill_primary: str, fill_glow: str):
         super().__init__(
             parent,
-            height=24,
+            height=28,
             bg=bg_card,
             highlightthickness=0,
             bd=0,
@@ -174,7 +341,7 @@ class NeonProgressBar(tk.Canvas):
             h // 2,
             text=f"{pct:5.1f}%",
             fill="#ffffff",
-            font=("Segoe UI", 9, "bold"),
+            font=("Segoe UI", 11, "bold"),
         )
 
 
@@ -186,7 +353,7 @@ class ThroughputSparkline(tk.Canvas):
     def __init__(self, parent, bg_card: str, line_color: str, fill_color: str, border_color: str):
         super().__init__(
             parent,
-            height=58,
+            height=72,
             bg=bg_card,
             highlightthickness=1,
             highlightbackground=border_color,
@@ -240,7 +407,7 @@ class BulkRandomFileGeneratorApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("Bulk Random File Generator — Pro Engine")
-        self.root.geometry("1180x840")
+        self.root.geometry("1280x900")
         self.root.minsize(420, 560)
 
         # Runtime & Concurrency State
@@ -263,7 +430,7 @@ class BulkRandomFileGeneratorApp:
             "border": "#1e293b",         # Crisp Border Glow
             "input_bg": "#04070e",       # Recessed Input Field
             "fg": "#f8fafc",             # Pure Crisp White
-            "fg_muted": "#94a3b8",       # Cool Silver Muted
+            "fg_muted": "#b6c2d6",       # Cool Silver Muted
             "cyan": "#00f0ff",           # Electric Laser Cyan
             "cyan_hover": "#33f3ff",
             "indigo": "#6366f1",         # Neon Indigo Accent
@@ -276,6 +443,25 @@ class BulkRandomFileGeneratorApp:
             "spark_fill": "#0a2638",     # Translucent Cyan Chart Fill
         }
 
+        # Procedurally generated interface imagery (zero external assets)
+        self._img_refs = []
+        self._section_icons = {}
+        for key, accent, glyph in (
+            ("dest", self.colors["cyan"], _glyph_folder),
+            ("types", self.colors["indigo"], _glyph_file),
+            ("rand", self.colors["purple"], _glyph_bolt),
+            ("exec", self.colors["emerald"], _glyph_chart),
+        ):
+            img = tk.PhotoImage(data=_render_icon_data(accent, glyph))
+            self._section_icons[key] = img
+            self._img_refs.append(img)
+
+        self._app_icon = tk.PhotoImage(
+            data=_render_icon_data(self.colors["cyan"], _glyph_bolt, size=64)
+        )
+        self._img_refs.append(self._app_icon)
+        self.root.iconphoto(True, self._app_icon)
+
         self._setup_styles()
         self._init_variables()
         self._build_ui()
@@ -284,6 +470,7 @@ class BulkRandomFileGeneratorApp:
     def _setup_styles(self):
         """Configures modern dark ttk widget styling."""
         self.root.configure(bg=self.colors["bg"])
+        self.root.option_add("*TCombobox*Listbox.font", ("Segoe UI", 11))
         style = ttk.Style(self.root)
         style.theme_use("clam")
 
@@ -294,19 +481,19 @@ class BulkRandomFileGeneratorApp:
             "TLabel",
             background=self.colors["card"],
             foreground=self.colors["fg"],
-            font=("Segoe UI", 10),
+            font=("Segoe UI", 12),
         )
         style.configure(
             "Muted.TLabel",
             background=self.colors["card"],
             foreground=self.colors["fg_muted"],
-            font=("Segoe UI", 9),
+            font=("Segoe UI", 11),
         )
         style.configure(
             "TCheckbutton",
             background=self.colors["card"],
             foreground=self.colors["fg"],
-            font=("Segoe UI", 9),
+            font=("Segoe UI", 11),
             focuscolor=self.colors["card"],
         )
         style.map(
@@ -318,7 +505,7 @@ class BulkRandomFileGeneratorApp:
             "TRadiobutton",
             background=self.colors["card"],
             foreground=self.colors["fg"],
-            font=("Segoe UI", 9, "bold"),
+            font=("Segoe UI", 11, "bold"),
             focuscolor=self.colors["card"],
         )
         style.map(
@@ -424,22 +611,27 @@ class BulkRandomFileGeneratorApp:
             highlightthickness=1,
             highlightbackground=self.colors["border"],
             highlightcolor=self.colors["cyan"],
-            font=("Segoe UI", 10),
+            font=("Segoe UI", 12),
         )
 
     def _create_section_header(
-        self, parent, number: str, title: str, badge: str, accent: str
+        self, parent, number: str, title: str, badge: str, accent: str, icon=None
     ):
         """Builds a flashy section header with glowing number pill & category tag."""
         bar = tk.Frame(parent, bg=self.colors["card"])
         bar.pack(fill="x", pady=(0, 12))
+
+        if icon is not None:
+            tk.Label(bar, image=icon, bg=self.colors["card"]).pack(
+                side="left", padx=(0, 10)
+            )
 
         num_lbl = tk.Label(
             bar,
             text=number,
             bg=accent,
             fg="#050811",
-            font=("Segoe UI", 8, "bold"),
+            font=("Segoe UI", 10, "bold"),
             padx=8,
             pady=3,
         )
@@ -450,7 +642,7 @@ class BulkRandomFileGeneratorApp:
             text=title,
             bg=self.colors["card"],
             fg=self.colors["fg"],
-            font=("Segoe UI", 11, "bold"),
+            font=("Segoe UI", 15, "bold"),
         ).pack(side="left")
 
         badge_lbl = tk.Label(
@@ -458,7 +650,7 @@ class BulkRandomFileGeneratorApp:
             text=f"✦ {badge}",
             bg=self.colors["card_alt"],
             fg=accent,
-            font=("Segoe UI", 7, "bold"),
+            font=("Segoe UI", 9, "bold"),
             padx=8,
             pady=3,
         )
@@ -530,7 +722,7 @@ class BulkRandomFileGeneratorApp:
             text="🚀 BULK FILE FORGE",
             bg=self.colors["bg"],
             fg=self.colors["fg"],
-            font=("Segoe UI", 20, "bold"),
+            font=("Segoe UI", 28, "bold"),
         ).pack(side="left")
 
         tk.Label(
@@ -538,7 +730,7 @@ class BulkRandomFileGeneratorApp:
             text="PRO ENGINE V3",
             bg="#0e293d",
             fg=self.colors["cyan"],
-            font=("Segoe UI", 8, "bold"),
+            font=("Segoe UI", 10, "bold"),
             padx=8,
             pady=3,
         ).pack(side="left", padx=(12, 0))
@@ -548,7 +740,7 @@ class BulkRandomFileGeneratorApp:
             text="High-throughput parallelized random generator & storage stress-testing suite with advanced entropy models.",
             bg=self.colors["bg"],
             fg=self.colors["fg_muted"],
-            font=("Segoe UI", 9),
+            font=("Segoe UI", 11),
             justify="left",
         )
         self.subtitle_lbl.pack(anchor="w", pady=(4, 0))
@@ -572,13 +764,24 @@ class BulkRandomFileGeneratorApp:
                 relief="flat",
                 highlightthickness=1,
                 highlightbackground=self.colors["border"],
-                padx=10,
-                pady=6,
+                padx=12,
+                pady=8,
                 cursor="hand2",
-                font=("Segoe UI", 8, "bold"),
+                font=("Segoe UI", 10, "bold"),
             )
             btn.pack(side="left", padx=(0 if idx == 0 else 6, 0))
             self._bind_hover(btn, self.colors["card"], self.colors["card_alt"])
+
+        # Decorative hero banner imagery (procedurally rendered, no assets)
+        self._img_banner_wide = tk.PhotoImage(data=_render_banner_data(1000, 140))
+        self._img_banner_compact = tk.PhotoImage(data=_render_banner_data(560, 92))
+        self._img_refs.extend([self._img_banner_wide, self._img_banner_compact])
+        self.hero_banner_lbl = tk.Label(
+            self.main_container,
+            image=self._img_banner_wide,
+            bg=self.colors["bg"],
+        )
+        self.hero_banner_lbl.pack(fill="x", pady=(0, 16))
 
         # =====================================================================
         # RESPONSIVE CARDS CONTAINER
@@ -598,7 +801,12 @@ class BulkRandomFileGeneratorApp:
         )
         c1 = self.card_dest.inner
         self._create_section_header(
-            c1, "01", "Destination & Dataset Scale", "VOLUME & PATH", self.colors["cyan"]
+            c1,
+            "01",
+            "Destination & Dataset Scale",
+            "VOLUME & PATH",
+            self.colors["cyan"],
+            icon=self._section_icons["dest"],
         )
 
         dir_row = tk.Frame(c1, bg=self.colors["card"])
@@ -620,10 +828,10 @@ class BulkRandomFileGeneratorApp:
             activebackground=self.colors["cyan"],
             activeforeground="#050811",
             relief="flat",
-            padx=12,
-            pady=4,
+            padx=14,
+            pady=6,
             cursor="hand2",
-            font=("Segoe UI", 9, "bold"),
+            font=("Segoe UI", 11, "bold"),
         )
         browse_btn.grid(row=0, column=2, sticky="e")
         self._bind_hover(browse_btn, self.colors["card_alt"], self.colors["border"])
@@ -666,7 +874,7 @@ class BulkRandomFileGeneratorApp:
             values=["Bytes", "KB", "MB", "GB"],
             state="readonly",
             width=7,
-            font=("Segoe UI", 9, "bold"),
+            font=("Segoe UI", 11, "bold"),
         )
         self.unit_combo.pack(side="left", padx=(8, 0), ipady=2)
 
@@ -675,22 +883,22 @@ class BulkRandomFileGeneratorApp:
             bg=self.colors["card_alt"],
             highlightbackground=self.colors["emerald"],
             highlightthickness=1,
-            padx=12,
-            pady=5,
+            padx=14,
+            pady=7,
         )
         tk.Label(
             self.est_pill,
             text="EST. FOOTPRINT: ",
             bg=self.colors["card_alt"],
             fg=self.colors["fg_muted"],
-            font=("Segoe UI", 8, "bold"),
+            font=("Segoe UI", 10, "bold"),
         ).pack(side="left")
         tk.Label(
             self.est_pill,
             textvariable=self.estimated_total_var,
             bg=self.colors["card_alt"],
             fg=self.colors["emerald"],
-            font=("Segoe UI", 9, "bold"),
+            font=("Segoe UI", 11, "bold"),
         ).pack(side="left")
 
         self._toggle_size_inputs()
@@ -707,7 +915,12 @@ class BulkRandomFileGeneratorApp:
         )
         c2 = self.card_types.inner
         self._create_section_header(
-            c2, "02", "File Formats & Custom Extensions", "FORMATS", self.colors["indigo"]
+            c2,
+            "02",
+            "File Formats & Custom Extensions",
+            "FORMATS",
+            self.colors["indigo"],
+            icon=self._section_icons["types"],
         )
 
         self.ext_pills_frame = tk.Frame(c2, bg=self.colors["card"])
@@ -719,10 +932,10 @@ class BulkRandomFileGeneratorApp:
                 self.ext_pills_frame,
                 text=ext,
                 relief="flat",
-                padx=12,
-                pady=6,
+                padx=14,
+                pady=8,
                 cursor="hand2",
-                font=("Segoe UI", 9, "bold"),
+                font=("Segoe UI", 11, "bold"),
                 command=lambda e=ext: self._toggle_ext_pill(e),
             )
             self._ext_buttons[ext] = btn
@@ -756,7 +969,12 @@ class BulkRandomFileGeneratorApp:
         )
         c3 = self.card_rand.inner
         self._create_section_header(
-            c3, "03", "Entropy Engine, Naming & Concurrency", "ENGINE TUNING", self.colors["purple"]
+            c3,
+            "03",
+            "Entropy Engine, Naming & Concurrency",
+            "ENGINE TUNING",
+            self.colors["purple"],
+            icon=self._section_icons["rand"],
         )
 
         rand_row = tk.Frame(c3, bg=self.colors["card"])
@@ -779,7 +997,7 @@ class BulkRandomFileGeneratorApp:
             textvariable=self.random_mode_var,
             values=random_modes,
             state="readonly",
-            font=("Segoe UI", 9),
+            font=("Segoe UI", 11),
         ).grid(row=0, column=1, sticky="ew", ipady=3)
 
         self.naming_frame = tk.Frame(c3, bg=self.colors["card"])
@@ -800,7 +1018,7 @@ class BulkRandomFileGeneratorApp:
                 "Timestamp + Index",
             ],
             state="readonly",
-            font=("Segoe UI", 9),
+            font=("Segoe UI", 11),
         ).grid(row=0, column=1, sticky="ew", ipady=3)
 
         self.prefix_sub = tk.Frame(self.naming_frame, bg=self.colors["card"])
@@ -846,7 +1064,12 @@ class BulkRandomFileGeneratorApp:
         )
         c4 = self.card_exec.inner
         self._create_section_header(
-            c4, "04", "Execution & Live Telemetry", "REAL-TIME MONITOR", self.colors["emerald"]
+            c4,
+            "04",
+            "Execution & Live Telemetry",
+            "REAL-TIME MONITOR",
+            self.colors["emerald"],
+            icon=self._section_icons["exec"],
         )
 
         self.kpi_grid = tk.Frame(c4, bg=self.colors["card"])
@@ -866,21 +1089,21 @@ class BulkRandomFileGeneratorApp:
                 highlightbackground=self.colors["border"],
                 highlightthickness=1,
                 padx=12,
-                pady=8,
+                pady=10,
             )
             tk.Label(
                 tile,
                 text=caption,
                 bg=self.colors["card_alt"],
                 fg=self.colors["fg_muted"],
-                font=("Segoe UI", 7, "bold"),
+                font=("Segoe UI", 9, "bold"),
             ).pack(anchor="w")
             tk.Label(
                 tile,
                 textvariable=var,
                 bg=self.colors["card_alt"],
                 fg=val_color,
-                font=("Segoe UI", 12, "bold"),
+                font=("Segoe UI", 17, "bold"),
             ).pack(anchor="w", pady=(2, 0))
             self.kpi_tiles.append(tile)
 
@@ -907,7 +1130,7 @@ class BulkRandomFileGeneratorApp:
             textvariable=self.status_text_var,
             bg=self.colors["card"],
             fg=self.colors["fg_muted"],
-            font=("Segoe UI", 9, "bold"),
+            font=("Segoe UI", 11, "bold"),
             anchor="w",
         )
         self.status_lbl.pack(fill="x", pady=(0, 14))
@@ -924,10 +1147,10 @@ class BulkRandomFileGeneratorApp:
             activebackground=self.colors["cyan_hover"],
             activeforeground="#050811",
             relief="flat",
-            padx=18,
-            pady=10,
+            padx=20,
+            pady=12,
             cursor="hand2",
-            font=("Segoe UI", 10, "bold"),
+            font=("Segoe UI", 12, "bold"),
         )
         self._bind_hover(self.start_btn, self.colors["cyan"], self.colors["cyan_hover"])
 
@@ -941,10 +1164,10 @@ class BulkRandomFileGeneratorApp:
             activeforeground="#ffffff",
             relief="flat",
             padx=16,
-            pady=10,
+            pady=12,
             cursor="hand2",
             state="disabled",
-            font=("Segoe UI", 10, "bold"),
+            font=("Segoe UI", 12, "bold"),
         )
         self._bind_hover(self.stop_btn, self.colors["danger"], self.colors["danger_hover"])
 
@@ -960,9 +1183,9 @@ class BulkRandomFileGeneratorApp:
             highlightthickness=1,
             highlightbackground=self.colors["border"],
             padx=16,
-            pady=10,
+            pady=12,
             cursor="hand2",
-            font=("Segoe UI", 9, "bold"),
+            font=("Segoe UI", 11, "bold"),
         )
         self._bind_hover(self.open_dir_btn, self.colors["card_alt"], self.colors["border"])
 
@@ -1007,7 +1230,7 @@ class BulkRandomFileGeneratorApp:
         for btn in self._ext_buttons.values():
             btn.grid_forget()
 
-        cols = max(3, min(7, (avail_width - 40) // 74))
+        cols = max(3, min(7, (avail_width - 40) // 96))
         for i in range(cols):
             self.ext_pills_frame.columnconfigure(i, weight=1)
 
@@ -1040,6 +1263,9 @@ class BulkRandomFileGeneratorApp:
         self._reflow_extension_pills(card_w)
         self.subtitle_lbl.configure(
             wraplength=max(260, (w // 2 - 40) if mode == "wide" else (w - 48))
+        )
+        self.hero_banner_lbl.configure(
+            image=self._img_banner_wide if w >= 1040 else self._img_banner_compact
         )
 
         if mode == self._layout_mode:
