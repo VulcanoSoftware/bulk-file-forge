@@ -1,0 +1,1656 @@
+import os
+import sys
+import time
+import uuid
+import math
+import random
+import string
+import threading
+import subprocess
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
+
+class RoundedCard(tk.Canvas):
+    """
+    Custom Canvas-based card container with smooth rounded corners,
+    subtle glowing border, top accent stripe, and auto-resizing inner frame.
+    """
+
+    def __init__(
+        self,
+        parent,
+        bg_outer: str,
+        bg_card: str,
+        border_color: str,
+        accent_color: str,
+        radius: int = 16,
+        pad_x: int = 18,
+        pad_y: int = 16,
+    ):
+        super().__init__(
+            parent,
+            bg=bg_outer,
+            highlightthickness=0,
+            bd=0,
+        )
+        self.bg_card = bg_card
+        self.border_color = border_color
+        self.accent_color = accent_color
+        self.radius = radius
+        self.pad_x = pad_x
+        self.pad_y = pad_y
+
+        self.inner = tk.Frame(self, bg=bg_card)
+        self._win_id = self.create_window(
+            (pad_x, pad_y), window=self.inner, anchor="nw"
+        )
+
+        self.bind("<Configure>", self._on_canvas_configure)
+        self.inner.bind("<Configure>", self._on_inner_configure)
+
+    def _on_inner_configure(self, _event=None):
+        req_h = self.inner.winfo_reqheight() + (self.pad_y * 2)
+        if self.winfo_height() != req_h:
+            self.configure(height=req_h)
+        self._redraw()
+
+    def _on_canvas_configure(self, event):
+        inner_w = max(10, event.width - (self.pad_x * 2))
+        self.itemconfigure(self._win_id, width=inner_w)
+        self._redraw()
+
+    def _round_rect_points(self, x1, y1, x2, y2, r):
+        return [
+            x1 + r, y1,
+            x2 - r, y1,
+            x2, y1,
+            x2, y1 + r,
+            x2, y2 - r,
+            x2, y2,
+            x2 - r, y2,
+            x1 + r, y2,
+            x1, y2,
+            x1, y2 - r,
+            x1, y1 + r,
+            x1, y1,
+        ]
+
+    def _redraw(self):
+        self.delete("card_bg")
+        w = self.winfo_width()
+        h = self.winfo_height()
+        if w < 20 or h < 20:
+            return
+
+        r = min(self.radius, w // 4, h // 4)
+        pts = self._round_rect_points(1, 1, w - 2, h - 2, r)
+
+        # Card body + border
+        self.create_polygon(
+            pts,
+            smooth=True,
+            fill=self.bg_card,
+            outline=self.border_color,
+            width=1.5,
+            tags="card_bg",
+        )
+        # Glowing top accent highlight bar
+        bar_w = min(110, max(50, w // 4))
+        self.create_line(
+            self.pad_x,
+            2,
+            self.pad_x + bar_w,
+            2,
+            fill=self.accent_color,
+            width=3,
+            capstyle="round",
+            tags="card_bg",
+        )
+        self.tag_lower("card_bg")
+
+
+class NeonProgressBar(tk.Canvas):
+    """
+    Custom sleek neon progress bar with gradient-like dual tone fill,
+    percentage overlay, and smooth visual updates.
+    """
+
+    def __init__(self, parent, bg_card: str, trough: str, fill_primary: str, fill_glow: str):
+        super().__init__(
+            parent,
+            height=24,
+            bg=bg_card,
+            highlightthickness=0,
+            bd=0,
+        )
+        self.trough = trough
+        self.fill_primary = fill_primary
+        self.fill_glow = fill_glow
+        self._value = 0.0
+        self._maximum = 100.0
+        self.bind("<Configure>", lambda e: self._draw())
+
+    def set_progress(self, value: float, maximum: float):
+        self._value = max(0.0, value)
+        self._maximum = max(1.0, maximum)
+        self._draw()
+
+    def _draw(self):
+        self.delete("all")
+        w = self.winfo_width()
+        h = self.winfo_height()
+        if w < 10:
+            return
+
+        r = h // 2
+        # Background track
+        self.create_rectangle(r, 2, w - r, h - 2, fill=self.trough, outline="")
+        self.create_oval(2, 2, h - 2, h - 2, fill=self.trough, outline="")
+        self.create_oval(w - h + 2, 2, w - 2, h - 2, fill=self.trough, outline="")
+
+        ratio = min(1.0, self._value / self._maximum)
+        fill_w = int((w - 4) * ratio)
+
+        if fill_w > 6:
+            end_x = min(w - 2, 2 + fill_w)
+            cap = min(h - 4, fill_w)
+            self.create_oval(2, 2, 2 + cap, h - 2, fill=self.fill_primary, outline="")
+            if end_x > 2 + cap // 2:
+                self.create_rectangle(
+                    2 + cap // 2, 2, max(2 + cap // 2, end_x - cap // 2), h - 2,
+                    fill=self.fill_primary, outline=""
+                )
+                self.create_oval(
+                    max(2, end_x - cap), 2, end_x, h - 2,
+                    fill=self.fill_glow, outline=""
+                )
+
+        pct = ratio * 100.0
+        self.create_text(
+            w // 2,
+            h // 2,
+            text=f"{pct:5.1f}%",
+            fill="#ffffff",
+            font=("Segoe UI", 9, "bold"),
+        )
+
+
+class ThroughputSparkline(tk.Canvas):
+    """
+    Real-time live throughput sparkline chart showing MB/s history over time.
+    """
+
+    def __init__(self, parent, bg_card: str, line_color: str, fill_color: str, border_color: str):
+        super().__init__(
+            parent,
+            height=58,
+            bg=bg_card,
+            highlightthickness=1,
+            highlightbackground=border_color,
+            bd=0,
+        )
+        self.line_color = line_color
+        self.fill_color = fill_color
+        self.samples = deque([0.0] * 40, maxlen=40)
+        self.bind("<Configure>", lambda e: self._draw())
+
+    def push(self, mbs: float):
+        self.samples.append(max(0.0, mbs))
+        self._draw()
+
+    def reset(self):
+        self.samples = deque([0.0] * 40, maxlen=40)
+        self._draw()
+
+    def _draw(self):
+        self.delete("all")
+        w = self.winfo_width()
+        h = self.winfo_height()
+        if w < 20 or h < 10:
+            return
+
+        # Subtle grid line
+        self.create_line(0, h // 2, w, h // 2, fill="#1e293b", dash=(3, 3))
+
+        peak = max(max(self.samples), 10.0)
+        n = len(self.samples)
+        step_x = w / max(1, n - 1)
+
+        pts = []
+        for i, val in enumerate(self.samples):
+            x = i * step_x
+            y = h - 4 - ((val / peak) * (h - 10))
+            pts.extend([x, y])
+
+        if len(pts) >= 4:
+            poly_pts = [0, h] + pts + [w, h]
+            self.create_polygon(poly_pts, fill=self.fill_color, outline="")
+            self.create_line(pts, fill=self.line_color, width=2, smooth=True)
+
+
+class BulkRandomFileGeneratorApp:
+    """
+    Ultra-fast, fully responsive, luxurious obsidian-neon Tkinter GUI for generating
+    millions of files or multi-gigabyte datasets with customizable formats & entropy.
+    """
+
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.root.title("Bulk Random File Generator — Pro Engine")
+        self.root.geometry("1180x840")
+        self.root.minsize(420, 560)
+
+        # Runtime & Concurrency State
+        self.is_running = False
+        self.stop_event = threading.Event()
+        self.worker_thread = None
+        self._layout_mode = ""
+
+        # Precompute C-speed 256-byte translation table for instant ASCII generation
+        ascii_chars = (string.ascii_letters + string.digits + " \n").encode("ascii")
+        self._ascii_trans_table = bytes(
+            ascii_chars[i % len(ascii_chars)] for i in range(256)
+        )
+
+        # Luxurious Obsidian & Cyberpunk Neon Palette
+        self.colors = {
+            "bg": "#050811",             # Deep Quantum Void
+            "card": "#0b1329",           # Rich Obsidian Slate
+            "card_alt": "#111c38",       # Elevated Tile Surface
+            "border": "#1e293b",         # Crisp Border Glow
+            "input_bg": "#04070e",       # Recessed Input Field
+            "fg": "#f8fafc",             # Pure Crisp White
+            "fg_muted": "#94a3b8",       # Cool Silver Muted
+            "cyan": "#00f0ff",           # Electric Laser Cyan
+            "cyan_hover": "#33f3ff",
+            "indigo": "#6366f1",         # Neon Indigo Accent
+            "indigo_hover": "#818cf8",
+            "emerald": "#10b981",        # Emerald Glow
+            "purple": "#c084fc",         # Violet Accent
+            "amber": "#fbbf24",          # Warm Amber
+            "danger": "#f43f5e",         # Crimson Rose
+            "danger_hover": "#fb7185",
+            "spark_fill": "#0a2638",     # Translucent Cyan Chart Fill
+        }
+
+        self._setup_styles()
+        self._init_variables()
+        self._build_ui()
+        self._update_estimated_size()
+
+    def _setup_styles(self):
+        """Configures modern dark ttk widget styling."""
+        self.root.configure(bg=self.colors["bg"])
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+
+        style.configure("TFrame", background=self.colors["bg"])
+        style.configure("Card.TFrame", background=self.colors["card"])
+
+        style.configure(
+            "TLabel",
+            background=self.colors["card"],
+            foreground=self.colors["fg"],
+            font=("Segoe UI", 10),
+        )
+        style.configure(
+            "Muted.TLabel",
+            background=self.colors["card"],
+            foreground=self.colors["fg_muted"],
+            font=("Segoe UI", 9),
+        )
+        style.configure(
+            "TCheckbutton",
+            background=self.colors["card"],
+            foreground=self.colors["fg"],
+            font=("Segoe UI", 9),
+            focuscolor=self.colors["card"],
+        )
+        style.map(
+            "TCheckbutton",
+            background=[("active", self.colors["card"])],
+            foreground=[("active", self.colors["cyan"])],
+        )
+        style.configure(
+            "TRadiobutton",
+            background=self.colors["card"],
+            foreground=self.colors["fg"],
+            font=("Segoe UI", 9, "bold"),
+            focuscolor=self.colors["card"],
+        )
+        style.map(
+            "TRadiobutton",
+            background=[("active", self.colors["card"])],
+            foreground=[("active", self.colors["cyan"])],
+        )
+        style.configure(
+            "TCombobox",
+            fieldbackground=self.colors["input_bg"],
+            background=self.colors["border"],
+            foreground=self.colors["fg"],
+            arrowcolor=self.colors["cyan"],
+            bordercolor=self.colors["border"],
+            lightcolor=self.colors["border"],
+            darkcolor=self.colors["border"],
+            padding=5,
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", self.colors["input_bg"])],
+            selectbackground=[("readonly", self.colors["indigo"])],
+            selectforeground=[("readonly", self.colors["fg"])],
+        )
+
+    def _init_variables(self):
+        """Initializes Tkinter state variables."""
+        default_dir = os.path.join(os.path.expanduser("~"), "BulkRandomFiles")
+        self.output_dir_var = tk.StringVar(value=default_dir)
+
+        self.file_count_var = tk.StringVar(value="1000")
+        self.size_mode_var = tk.StringVar(value="fixed")
+        self.fixed_size_var = tk.StringVar(value="512")
+        self.min_size_var = tk.StringVar(value="10")
+        self.max_size_var = tk.StringVar(value="1024")
+        self.size_unit_var = tk.StringVar(value="KB")
+        self.estimated_total_var = tk.StringVar(value="~500.00 MB")
+
+        self.preset_extensions = {
+            ".bin": tk.BooleanVar(value=True),
+            ".txt": tk.BooleanVar(value=True),
+            ".json": tk.BooleanVar(value=False),
+            ".csv": tk.BooleanVar(value=False),
+            ".log": tk.BooleanVar(value=False),
+            ".dat": tk.BooleanVar(value=False),
+            ".xml": tk.BooleanVar(value=False),
+        }
+        self.custom_ext_var = tk.StringVar(value="")
+
+        self.naming_pattern_var = tk.StringVar(value="Prefix + Index (file_0001)")
+        self.file_prefix_var = tk.StringVar(value="rand_file")
+        self.subfolder_split_var = tk.BooleanVar(value=True)
+        self.files_per_folder_var = tk.StringVar(value="1000")
+        default_threads = str(min(32, (os.cpu_count() or 4) * 2))
+        self.thread_count_var = tk.StringVar(value=default_threads)
+
+        self.random_mode_var = tk.StringVar(
+            value="Fast OS Cryptographic Bytes (os.urandom)"
+        )
+
+        # Live Telemetry Variables
+        self.status_text_var = tk.StringVar(value="Engine idle — ready to generate.")
+        self.stat_files_var = tk.StringVar(value="0 / 0")
+        self.stat_data_var = tk.StringVar(value="0.00 MB")
+        self.stat_speed_var = tk.StringVar(value="0.0 MB/s")
+        self.stat_time_var = tk.StringVar(value="0.0s")
+
+        for var in (
+            self.file_count_var,
+            self.size_mode_var,
+            self.fixed_size_var,
+            self.min_size_var,
+            self.max_size_var,
+            self.size_unit_var,
+        ):
+            var.trace_add("write", lambda *_: self._update_estimated_size())
+
+    def _bind_hover(self, widget: tk.Widget, normal_bg: str, hover_bg: str):
+        """Adds smooth hover transitions to interactive buttons."""
+        widget.bind(
+            "<Enter>",
+            lambda e: widget.config(background=hover_bg)
+            if str(widget["state"]) != "disabled"
+            else None,
+        )
+        widget.bind(
+            "<Leave>",
+            lambda e: widget.config(background=normal_bg)
+            if str(widget["state"]) != "disabled"
+            else None,
+        )
+
+    def _create_entry(self, parent, textvariable, width=14) -> tk.Entry:
+        """Creates a sleek recessed dark entry with cyan focus ring."""
+        return tk.Entry(
+            parent,
+            textvariable=textvariable,
+            width=width,
+            bg=self.colors["input_bg"],
+            fg=self.colors["fg"],
+            insertbackground=self.colors["cyan"],
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=self.colors["border"],
+            highlightcolor=self.colors["cyan"],
+            font=("Segoe UI", 10),
+        )
+
+    def _create_section_header(
+        self, parent, number: str, title: str, badge: str, accent: str
+    ):
+        """Builds a flashy section header with glowing number pill & category tag."""
+        bar = tk.Frame(parent, bg=self.colors["card"])
+        bar.pack(fill="x", pady=(0, 12))
+
+        num_lbl = tk.Label(
+            bar,
+            text=number,
+            bg=accent,
+            fg="#050811",
+            font=("Segoe UI", 8, "bold"),
+            padx=8,
+            pady=3,
+        )
+        num_lbl.pack(side="left", padx=(0, 10))
+
+        tk.Label(
+            bar,
+            text=title,
+            bg=self.colors["card"],
+            fg=self.colors["fg"],
+            font=("Segoe UI", 11, "bold"),
+        ).pack(side="left")
+
+        badge_lbl = tk.Label(
+            bar,
+            text=f"✦ {badge}",
+            bg=self.colors["card_alt"],
+            fg=accent,
+            font=("Segoe UI", 7, "bold"),
+            padx=8,
+            pady=3,
+        )
+        badge_lbl.pack(side="right")
+
+    def _apply_preset(self, count: str, size: str, unit: str):
+        """Applies one-click workload presets."""
+        self.size_mode_var.set("fixed")
+        self._toggle_size_inputs()
+        self.file_count_var.set(count)
+        self.fixed_size_var.set(size)
+        self.size_unit_var.set(unit)
+
+    def _build_ui(self):
+        """Builds the scrollable, responsive, luxurious obsidian interface."""
+        wrapper = tk.Frame(self.root, bg=self.colors["bg"])
+        wrapper.pack(fill="both", expand=True)
+
+        self.canvas = tk.Canvas(
+            wrapper, bg=self.colors["bg"], highlightthickness=0, bd=0
+        )
+        self.scrollbar = ttk.Scrollbar(
+            wrapper, orient="vertical", command=self.canvas.yview
+        )
+        self.canvas.configure(yscrollcommand=self.scrollbar.set)
+
+        self.scrollbar.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
+
+        self.main_container = tk.Frame(self.canvas, bg=self.colors["bg"], padx=20, pady=18)
+        self.canvas_window = self.canvas.create_window(
+            (0, 0), window=self.main_container, anchor="nw"
+        )
+
+        # Mousewheel scrolling
+        def _on_mousewheel(event):
+            bbox = self.canvas.bbox("all")
+            if bbox and bbox[3] > self.canvas.winfo_height():
+                delta = -1 * (event.delta // 120) if event.delta else 0
+                self.canvas.yview_scroll(delta, "units")
+
+        self.canvas.bind_all("<MouseWheel>", _on_mousewheel)
+        self.canvas.bind_all(
+            "<Button-4>",
+            lambda e: self.canvas.yview_scroll(-1, "units")
+            if self.canvas.bbox("all")[3] > self.canvas.winfo_height()
+            else None,
+        )
+        self.canvas.bind_all(
+            "<Button-5>",
+            lambda e: self.canvas.yview_scroll(1, "units")
+            if self.canvas.bbox("all")[3] > self.canvas.winfo_height()
+            else None,
+        )
+
+        # =====================================================================
+        # HERO HEADER (With cyberpunk visual styling & quick presets)
+        # =====================================================================
+        self.hero_frame = tk.Frame(self.main_container, bg=self.colors["bg"])
+        self.hero_frame.pack(fill="x", pady=(0, 16))
+
+        self.hero_left = tk.Frame(self.hero_frame, bg=self.colors["bg"])
+
+        title_row = tk.Frame(self.hero_left, bg=self.colors["bg"])
+        title_row.pack(anchor="w")
+
+        tk.Label(
+            title_row,
+            text="🚀 BULK FILE FORGE",
+            bg=self.colors["bg"],
+            fg=self.colors["fg"],
+            font=("Segoe UI", 20, "bold"),
+        ).pack(side="left")
+
+        tk.Label(
+            title_row,
+            text="PRO ENGINE V3",
+            bg="#0e293d",
+            fg=self.colors["cyan"],
+            font=("Segoe UI", 8, "bold"),
+            padx=8,
+            pady=3,
+        ).pack(side="left", padx=(12, 0))
+
+        self.subtitle_lbl = tk.Label(
+            self.hero_left,
+            text="High-throughput parallelized random generator & storage stress-testing suite with advanced entropy models.",
+            bg=self.colors["bg"],
+            fg=self.colors["fg_muted"],
+            font=("Segoe UI", 9),
+            justify="left",
+        )
+        self.subtitle_lbl.pack(anchor="w", pady=(4, 0))
+
+        # Quick Presets Bar
+        self.presets_bar = tk.Frame(self.hero_frame, bg=self.colors["bg"])
+        preset_specs = [
+            ("⚡ 10k × 512KB", "10000", "512", "KB", self.colors["cyan"]),
+            ("📦 100 × 100MB", "100", "100", "MB", self.colors["indigo"]),
+            ("🔥 1 × 10GB Stress", "1", "10", "GB", self.colors["purple"]),
+        ]
+        for idx, (label, cnt, sz, un, accent_c) in enumerate(preset_specs):
+            btn = tk.Button(
+                self.presets_bar,
+                text=label,
+                command=lambda c=cnt, s=sz, u=un: self._apply_preset(c, s, u),
+                bg=self.colors["card"],
+                fg=accent_c,
+                activebackground=self.colors["card_alt"],
+                activeforeground="#ffffff",
+                relief="flat",
+                highlightthickness=1,
+                highlightbackground=self.colors["border"],
+                padx=10,
+                pady=6,
+                cursor="hand2",
+                font=("Segoe UI", 8, "bold"),
+            )
+            btn.pack(side="left", padx=(0 if idx == 0 else 6, 0))
+            self._bind_hover(btn, self.colors["card"], self.colors["card_alt"])
+
+        # =====================================================================
+        # RESPONSIVE CARDS CONTAINER
+        # =====================================================================
+        self.cards_grid = tk.Frame(self.main_container, bg=self.colors["bg"])
+        self.cards_grid.pack(fill="both", expand=True)
+
+        # ---------------------------------------------------------------------
+        # CARD 1: DESTINATION & SCALE
+        # ---------------------------------------------------------------------
+        self.card_dest = RoundedCard(
+            self.cards_grid,
+            self.colors["bg"],
+            self.colors["card"],
+            self.colors["border"],
+            self.colors["cyan"],
+        )
+        c1 = self.card_dest.inner
+        self._create_section_header(
+            c1, "01", "Destination & Dataset Scale", "VOLUME & PATH", self.colors["cyan"]
+        )
+
+        dir_row = tk.Frame(c1, bg=self.colors["card"])
+        dir_row.pack(fill="x", pady=(0, 12))
+        dir_row.columnconfigure(1, weight=1)
+
+        ttk.Label(dir_row, text="Output Folder:").grid(
+            row=0, column=0, sticky="w", padx=(0, 8)
+        )
+        dir_entry = self._create_entry(dir_row, self.output_dir_var)
+        dir_entry.grid(row=0, column=1, sticky="ew", ipady=5, padx=(0, 8))
+
+        browse_btn = tk.Button(
+            dir_row,
+            text="📂 Browse",
+            command=self._browse_folder,
+            bg=self.colors["card_alt"],
+            fg=self.colors["cyan"],
+            activebackground=self.colors["cyan"],
+            activeforeground="#050811",
+            relief="flat",
+            padx=12,
+            pady=4,
+            cursor="hand2",
+            font=("Segoe UI", 9, "bold"),
+        )
+        browse_btn.grid(row=0, column=2, sticky="e")
+        self._bind_hover(browse_btn, self.colors["card_alt"], self.colors["border"])
+
+        self.count_mode_frame = tk.Frame(c1, bg=self.colors["card"])
+        self.count_mode_frame.pack(fill="x", pady=(0, 12))
+
+        self.count_sub = tk.Frame(self.count_mode_frame, bg=self.colors["card"])
+        ttk.Label(self.count_sub, text="Number of Files:").pack(side="left", padx=(0, 8))
+        self._create_entry(self.count_sub, self.file_count_var, width=11).pack(
+            side="left", ipady=4
+        )
+
+        self.mode_sub = tk.Frame(self.count_mode_frame, bg=self.colors["card"])
+        ttk.Radiobutton(
+            self.mode_sub,
+            text="Fixed Size",
+            variable=self.size_mode_var,
+            value="fixed",
+            command=self._toggle_size_inputs,
+        ).pack(side="left", padx=(0, 12))
+        ttk.Radiobutton(
+            self.mode_sub,
+            text="Random Range",
+            variable=self.size_mode_var,
+            value="range",
+            command=self._toggle_size_inputs,
+        ).pack(side="left")
+
+        self.size_est_frame = tk.Frame(c1, bg=self.colors["card"])
+        self.size_est_frame.pack(fill="x")
+
+        self.size_controls_sub = tk.Frame(self.size_est_frame, bg=self.colors["card"])
+        self.size_inputs_frame = tk.Frame(self.size_controls_sub, bg=self.colors["card"])
+        self.size_inputs_frame.pack(side="left")
+
+        self.unit_combo = ttk.Combobox(
+            self.size_controls_sub,
+            textvariable=self.size_unit_var,
+            values=["Bytes", "KB", "MB", "GB"],
+            state="readonly",
+            width=7,
+            font=("Segoe UI", 9, "bold"),
+        )
+        self.unit_combo.pack(side="left", padx=(8, 0), ipady=2)
+
+        self.est_pill = tk.Frame(
+            self.size_est_frame,
+            bg=self.colors["card_alt"],
+            highlightbackground=self.colors["emerald"],
+            highlightthickness=1,
+            padx=12,
+            pady=5,
+        )
+        tk.Label(
+            self.est_pill,
+            text="EST. FOOTPRINT: ",
+            bg=self.colors["card_alt"],
+            fg=self.colors["fg_muted"],
+            font=("Segoe UI", 8, "bold"),
+        ).pack(side="left")
+        tk.Label(
+            self.est_pill,
+            textvariable=self.estimated_total_var,
+            bg=self.colors["card_alt"],
+            fg=self.colors["emerald"],
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left")
+
+        self._toggle_size_inputs()
+
+        # ---------------------------------------------------------------------
+        # CARD 2: FILE TYPES & EXTENSIONS
+        # ---------------------------------------------------------------------
+        self.card_types = RoundedCard(
+            self.cards_grid,
+            self.colors["bg"],
+            self.colors["card"],
+            self.colors["border"],
+            self.colors["indigo"],
+        )
+        c2 = self.card_types.inner
+        self._create_section_header(
+            c2, "02", "File Formats & Custom Extensions", "FORMATS", self.colors["indigo"]
+        )
+
+        self.ext_pills_frame = tk.Frame(c2, bg=self.colors["card"])
+        self.ext_pills_frame.pack(fill="x", pady=(0, 12))
+        self._ext_buttons = {}
+
+        for ext in self.preset_extensions:
+            btn = tk.Button(
+                self.ext_pills_frame,
+                text=ext,
+                relief="flat",
+                padx=12,
+                pady=6,
+                cursor="hand2",
+                font=("Segoe UI", 9, "bold"),
+                command=lambda e=ext: self._toggle_ext_pill(e),
+            )
+            self._ext_buttons[ext] = btn
+            self._sync_ext_pill_style(ext)
+
+        custom_row = tk.Frame(c2, bg=self.colors["card"])
+        custom_row.pack(fill="x")
+        custom_row.columnconfigure(1, weight=1)
+
+        ttk.Label(custom_row, text="Custom Ext:").grid(
+            row=0, column=0, sticky="w", padx=(0, 8)
+        )
+        self._create_entry(custom_row, self.custom_ext_var).grid(
+            row=0, column=1, sticky="ew", ipady=4
+        )
+        ttk.Label(
+            custom_row,
+            text="e.g. .iso, .tmp, .bak",
+            style="Muted.TLabel",
+        ).grid(row=0, column=2, sticky="e", padx=(8, 0))
+
+        # ---------------------------------------------------------------------
+        # CARD 3: RANDOMNESS & CONCURRENCY
+        # ---------------------------------------------------------------------
+        self.card_rand = RoundedCard(
+            self.cards_grid,
+            self.colors["bg"],
+            self.colors["card"],
+            self.colors["border"],
+            self.colors["purple"],
+        )
+        c3 = self.card_rand.inner
+        self._create_section_header(
+            c3, "03", "Entropy Engine, Naming & Concurrency", "ENGINE TUNING", self.colors["purple"]
+        )
+
+        rand_row = tk.Frame(c3, bg=self.colors["card"])
+        rand_row.pack(fill="x", pady=(0, 12))
+        rand_row.columnconfigure(1, weight=1)
+
+        ttk.Label(rand_row, text="Random Mode:").grid(
+            row=0, column=0, sticky="w", padx=(0, 8)
+        )
+        random_modes = [
+            "Fast OS Cryptographic Bytes (os.urandom)",
+            "Pseudo-Random Bytes (Mersenne Twister)",
+            "Readable ASCII Alphanumeric Text",
+            "Structured Fake Data (JSON / CSV / Logs)",
+            "Sparse / Zero-Filled (Ultra-Fast Disk Stress)",
+            "Repeating Random Pattern (Max SSD Throughput)",
+        ]
+        ttk.Combobox(
+            rand_row,
+            textvariable=self.random_mode_var,
+            values=random_modes,
+            state="readonly",
+            font=("Segoe UI", 9),
+        ).grid(row=0, column=1, sticky="ew", ipady=3)
+
+        self.naming_frame = tk.Frame(c3, bg=self.colors["card"])
+        self.naming_frame.pack(fill="x", pady=(0, 12))
+
+        self.pattern_sub = tk.Frame(self.naming_frame, bg=self.colors["card"])
+        self.pattern_sub.columnconfigure(1, weight=1)
+        ttk.Label(self.pattern_sub, text="Naming:").grid(
+            row=0, column=0, sticky="w", padx=(0, 8)
+        )
+        ttk.Combobox(
+            self.pattern_sub,
+            textvariable=self.naming_pattern_var,
+            values=[
+                "Prefix + Index (file_0001)",
+                "UUIDv4 (e.g. 550e8400-e29b...)",
+                "Random Alphanumeric String",
+                "Timestamp + Index",
+            ],
+            state="readonly",
+            font=("Segoe UI", 9),
+        ).grid(row=0, column=1, sticky="ew", ipady=3)
+
+        self.prefix_sub = tk.Frame(self.naming_frame, bg=self.colors["card"])
+        self.prefix_sub.columnconfigure(1, weight=1)
+        ttk.Label(self.prefix_sub, text="Prefix:").grid(
+            row=0, column=0, sticky="w", padx=(0, 6)
+        )
+        self._create_entry(self.prefix_sub, self.file_prefix_var, width=11).grid(
+            row=0, column=1, sticky="ew", ipady=4
+        )
+
+        self.tuning_frame = tk.Frame(c3, bg=self.colors["card"])
+        self.tuning_frame.pack(fill="x")
+
+        self.folder_sub = tk.Frame(self.tuning_frame, bg=self.colors["card"])
+        ttk.Checkbutton(
+            self.folder_sub,
+            text="Batch subfolders",
+            variable=self.subfolder_split_var,
+        ).pack(side="left")
+        ttk.Label(self.folder_sub, text="Max:").pack(side="left", padx=(8, 4))
+        self._create_entry(
+            self.folder_sub, self.files_per_folder_var, width=6
+        ).pack(side="left", ipady=3)
+
+        self.thread_sub = tk.Frame(self.tuning_frame, bg=self.colors["card"])
+        ttk.Label(self.thread_sub, text="Worker Threads:").pack(
+            side="left", padx=(0, 6)
+        )
+        self._create_entry(self.thread_sub, self.thread_count_var, width=5).pack(
+            side="left", ipady=3
+        )
+
+        # ---------------------------------------------------------------------
+        # CARD 4: EXECUTION & LIVE TELEMETRY
+        # ---------------------------------------------------------------------
+        self.card_exec = RoundedCard(
+            self.cards_grid,
+            self.colors["bg"],
+            self.colors["card"],
+            self.colors["border"],
+            self.colors["emerald"],
+        )
+        c4 = self.card_exec.inner
+        self._create_section_header(
+            c4, "04", "Execution & Live Telemetry", "REAL-TIME MONITOR", self.colors["emerald"]
+        )
+
+        self.kpi_grid = tk.Frame(c4, bg=self.colors["card"])
+        self.kpi_grid.pack(fill="x", pady=(0, 12))
+
+        self.kpi_tiles = []
+        kpis = [
+            ("FILES CREATED", self.stat_files_var, self.colors["fg"]),
+            ("DATA WRITTEN", self.stat_data_var, self.colors["cyan"]),
+            ("THROUGHPUT", self.stat_speed_var, self.colors["emerald"]),
+            ("ELAPSED TIME", self.stat_time_var, self.colors["purple"]),
+        ]
+        for caption, var, val_color in kpis:
+            tile = tk.Frame(
+                self.kpi_grid,
+                bg=self.colors["card_alt"],
+                highlightbackground=self.colors["border"],
+                highlightthickness=1,
+                padx=12,
+                pady=8,
+            )
+            tk.Label(
+                tile,
+                text=caption,
+                bg=self.colors["card_alt"],
+                fg=self.colors["fg_muted"],
+                font=("Segoe UI", 7, "bold"),
+            ).pack(anchor="w")
+            tk.Label(
+                tile,
+                textvariable=var,
+                bg=self.colors["card_alt"],
+                fg=val_color,
+                font=("Segoe UI", 12, "bold"),
+            ).pack(anchor="w", pady=(2, 0))
+            self.kpi_tiles.append(tile)
+
+        self.sparkline = ThroughputSparkline(
+            c4,
+            bg_card=self.colors["input_bg"],
+            line_color=self.colors["cyan"],
+            fill_color=self.colors["spark_fill"],
+            border_color=self.colors["border"],
+        )
+        self.sparkline.pack(fill="x", pady=(0, 12))
+
+        self.progress_bar = NeonProgressBar(
+            c4,
+            bg_card=self.colors["card"],
+            trough=self.colors["input_bg"],
+            fill_primary=self.colors["indigo"],
+            fill_glow=self.colors["cyan"],
+        )
+        self.progress_bar.pack(fill="x", pady=(0, 8))
+
+        self.status_lbl = tk.Label(
+            c4,
+            textvariable=self.status_text_var,
+            bg=self.colors["card"],
+            fg=self.colors["fg_muted"],
+            font=("Segoe UI", 9, "bold"),
+            anchor="w",
+        )
+        self.status_lbl.pack(fill="x", pady=(0, 14))
+
+        self.btn_grid = tk.Frame(c4, bg=self.colors["card"])
+        self.btn_grid.pack(fill="x")
+
+        self.start_btn = tk.Button(
+            self.btn_grid,
+            text="▶  Start Bulk Generation",
+            command=self._start_generation,
+            bg=self.colors["cyan"],
+            fg="#050811",
+            activebackground=self.colors["cyan_hover"],
+            activeforeground="#050811",
+            relief="flat",
+            padx=18,
+            pady=10,
+            cursor="hand2",
+            font=("Segoe UI", 10, "bold"),
+        )
+        self._bind_hover(self.start_btn, self.colors["cyan"], self.colors["cyan_hover"])
+
+        self.stop_btn = tk.Button(
+            self.btn_grid,
+            text="■  Stop",
+            command=self._stop_generation,
+            bg=self.colors["danger"],
+            fg="#ffffff",
+            activebackground=self.colors["danger_hover"],
+            activeforeground="#ffffff",
+            relief="flat",
+            padx=16,
+            pady=10,
+            cursor="hand2",
+            state="disabled",
+            font=("Segoe UI", 10, "bold"),
+        )
+        self._bind_hover(self.stop_btn, self.colors["danger"], self.colors["danger_hover"])
+
+        self.open_dir_btn = tk.Button(
+            self.btn_grid,
+            text="📂  Open Folder",
+            command=self._open_output_folder,
+            bg=self.colors["card_alt"],
+            fg=self.colors["fg"],
+            activebackground=self.colors["indigo"],
+            activeforeground="#ffffff",
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=self.colors["border"],
+            padx=16,
+            pady=10,
+            cursor="hand2",
+            font=("Segoe UI", 9, "bold"),
+        )
+        self._bind_hover(self.open_dir_btn, self.colors["card_alt"], self.colors["border"])
+
+        # Responsive Resize Hooks
+        self.canvas.bind("<Configure>", self._on_viewport_resize)
+        self.main_container.bind(
+            "<Configure>",
+            lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")),
+        )
+
+    def _toggle_ext_pill(self, ext: str):
+        """Toggles extension pill state and updates neon styling."""
+        var = self.preset_extensions[ext]
+        var.set(not var.get())
+        self._sync_ext_pill_style(ext)
+
+    def _sync_ext_pill_style(self, ext: str):
+        """Applies glowing neon pill styling when active."""
+        active = self.preset_extensions[ext].get()
+        btn = self._ext_buttons[ext]
+        if active:
+            btn.config(
+                bg=self.colors["indigo"],
+                fg="#ffffff",
+                highlightthickness=1,
+                highlightbackground=self.colors["cyan"],
+                activebackground=self.colors["indigo_hover"],
+                activeforeground="#ffffff",
+            )
+        else:
+            btn.config(
+                bg=self.colors["input_bg"],
+                fg=self.colors["fg_muted"],
+                highlightthickness=1,
+                highlightbackground=self.colors["border"],
+                activebackground=self.colors["card_alt"],
+                activeforeground=self.colors["fg"],
+            )
+
+    def _reflow_extension_pills(self, avail_width: int):
+        """Dynamically wraps extension pills into rows based on available card width."""
+        for btn in self._ext_buttons.values():
+            btn.grid_forget()
+
+        cols = max(3, min(7, (avail_width - 40) // 74))
+        for i in range(cols):
+            self.ext_pills_frame.columnconfigure(i, weight=1)
+
+        for idx, ext in enumerate(self.preset_extensions):
+            r, c = divmod(idx, cols)
+            self._ext_buttons[ext].grid(
+                row=r, column=c, sticky="ew", padx=3, pady=3
+            )
+
+    def _on_viewport_resize(self, event):
+        """
+        True multi-breakpoint responsive layout engine:
+        - 'wide'   (>= 1060px): 2-column dashboard, horizontal hero, 4-col KPIs
+        - 'medium' (620..1059px): 1-column cards, horizontal inner rows, 4-col KPIs
+        - 'compact' (< 620px): stacked hero, stacked form rows, 2x2 KPI grid, stacked buttons
+        """
+        w = event.width
+        self.canvas.itemconfig(self.canvas_window, width=w)
+
+        if w >= 1060:
+            mode = "wide"
+            card_w = (w - 58) // 2
+        elif w >= 620:
+            mode = "medium"
+            card_w = w - 40
+        else:
+            mode = "compact"
+            card_w = w - 40
+
+        self._reflow_extension_pills(card_w)
+        self.subtitle_lbl.configure(
+            wraplength=max(260, (w // 2 - 40) if mode == "wide" else (w - 48))
+        )
+
+        if mode == self._layout_mode:
+            return
+        self._layout_mode = mode
+
+        # 1. Hero Header Reflow
+        self.hero_left.pack_forget()
+        self.presets_bar.pack_forget()
+        if mode == "wide":
+            self.hero_left.pack(side="left", fill="x", expand=True)
+            self.presets_bar.pack(side="right", anchor="s")
+        else:
+            self.hero_left.pack(fill="x", anchor="w")
+            self.presets_bar.pack(fill="x", anchor="w", pady=(12, 0))
+
+        # 2. Main Cards Grid Reflow
+        for card in (self.card_dest, self.card_types, self.card_rand, self.card_exec):
+            card.grid_forget()
+
+        if mode == "wide":
+            self.cards_grid.columnconfigure(0, weight=1, uniform="dash")
+            self.cards_grid.columnconfigure(1, weight=1, uniform="dash")
+            self.card_dest.grid(row=0, column=0, sticky="nsew", padx=(0, 10), pady=(0, 16))
+            self.card_types.grid(row=0, column=1, sticky="nsew", padx=(10, 0), pady=(0, 16))
+            self.card_rand.grid(row=1, column=0, sticky="nsew", padx=(0, 10), pady=(0, 16))
+            self.card_exec.grid(row=1, column=1, sticky="nsew", padx=(10, 0), pady=(0, 16))
+        else:
+            self.cards_grid.columnconfigure(0, weight=1, uniform="dash")
+            self.cards_grid.columnconfigure(1, weight=0, uniform="")
+            self.card_dest.grid(row=0, column=0, sticky="ew", pady=(0, 14))
+            self.card_types.grid(row=1, column=0, sticky="ew", pady=(0, 14))
+            self.card_rand.grid(row=2, column=0, sticky="ew", pady=(0, 14))
+            self.card_exec.grid(row=3, column=0, sticky="ew", pady=(0, 14))
+
+        # 3. Inner Form Rows Reflow
+        self.count_sub.pack_forget()
+        self.mode_sub.pack_forget()
+        self.size_controls_sub.pack_forget()
+        self.est_pill.pack_forget()
+        self.pattern_sub.pack_forget()
+        self.prefix_sub.pack_forget()
+        self.folder_sub.pack_forget()
+        self.thread_sub.pack_forget()
+
+        if mode == "compact":
+            self.count_sub.pack(fill="x", pady=(0, 8))
+            self.mode_sub.pack(fill="x")
+            self.size_controls_sub.pack(fill="x", pady=(0, 8))
+            self.est_pill.pack(anchor="w")
+
+            self.pattern_sub.pack(fill="x", pady=(0, 8))
+            self.prefix_sub.pack(fill="x")
+            self.folder_sub.pack(fill="x", pady=(0, 8))
+            self.thread_sub.pack(fill="x")
+        else:
+            self.count_sub.pack(side="left")
+            self.mode_sub.pack(side="left", padx=(16, 0))
+            self.size_controls_sub.pack(side="left")
+            self.est_pill.pack(side="right")
+
+            self.pattern_sub.pack(side="left", fill="x", expand=True, padx=(0, 10))
+            self.prefix_sub.pack(side="right")
+            self.folder_sub.pack(side="left")
+            self.thread_sub.pack(side="right")
+
+        # 4. KPI Telemetry Tiles Reflow
+        for t in self.kpi_tiles:
+            t.grid_forget()
+        for c in range(4):
+            self.kpi_grid.columnconfigure(c, weight=0, uniform="")
+
+        if mode == "compact":
+            self.kpi_grid.columnconfigure(0, weight=1, uniform="kpi")
+            self.kpi_grid.columnconfigure(1, weight=1, uniform="kpi")
+            for idx, tile in enumerate(self.kpi_tiles):
+                r, c = divmod(idx, 2)
+                tile.grid(
+                    row=r,
+                    column=c,
+                    sticky="ew",
+                    padx=(0 if c == 0 else 5, 0 if c == 1 else 5),
+                    pady=(0, 6 if r == 0 else 0),
+                )
+        else:
+            for c in range(4):
+                self.kpi_grid.columnconfigure(c, weight=1, uniform="kpi")
+            for idx, tile in enumerate(self.kpi_tiles):
+                tile.grid(
+                    row=0,
+                    column=idx,
+                    sticky="ew",
+                    padx=(0 if idx == 0 else 5, 0 if idx == 3 else 5),
+                )
+
+        # 5. Action Buttons Reflow
+        for b in (self.start_btn, self.stop_btn, self.open_dir_btn):
+            b.grid_forget()
+        for c in range(3):
+            self.btn_grid.columnconfigure(c, weight=0)
+
+        if mode == "compact":
+            self.btn_grid.columnconfigure(0, weight=2)
+            self.btn_grid.columnconfigure(1, weight=1)
+            self.start_btn.grid(row=0, column=0, sticky="ew", padx=(0, 6), pady=(0, 6))
+            self.stop_btn.grid(row=0, column=1, sticky="ew", pady=(0, 6))
+            self.open_dir_btn.grid(row=1, column=0, columnspan=2, sticky="ew")
+        else:
+            self.btn_grid.columnconfigure(0, weight=2)
+            self.btn_grid.columnconfigure(1, weight=1)
+            self.btn_grid.columnconfigure(2, weight=1)
+            self.start_btn.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+            self.stop_btn.grid(row=0, column=1, sticky="ew", padx=(0, 8))
+            self.open_dir_btn.grid(row=0, column=2, sticky="ew")
+
+    def _toggle_size_inputs(self):
+        """Switches UI inputs dynamically between Fixed Size and Random Size Range."""
+        for widget in self.size_inputs_frame.winfo_children():
+            widget.destroy()
+
+        if self.size_mode_var.get() == "fixed":
+            ttk.Label(self.size_inputs_frame, text="Target Size:").pack(
+                side="left", padx=(0, 8)
+            )
+            self._create_entry(
+                self.size_inputs_frame, self.fixed_size_var, width=10
+            ).pack(side="left", ipady=4)
+        else:
+            ttk.Label(self.size_inputs_frame, text="Min:").pack(
+                side="left", padx=(0, 5)
+            )
+            self._create_entry(
+                self.size_inputs_frame, self.min_size_var, width=8
+            ).pack(side="left", ipady=4, padx=(0, 8))
+
+            ttk.Label(self.size_inputs_frame, text="Max:").pack(
+                side="left", padx=(0, 5)
+            )
+            self._create_entry(
+                self.size_inputs_frame, self.max_size_var, width=8
+            ).pack(side="left", ipady=4)
+
+        self._update_estimated_size()
+
+    def _get_unit_multiplier(self) -> int:
+        return {
+            "Bytes": 1,
+            "KB": 1024,
+            "MB": 1024 ** 2,
+            "GB": 1024 ** 3,
+        }.get(self.size_unit_var.get(), 1)
+
+    @staticmethod
+    def _format_bytes(num_bytes: float) -> str:
+        for unit in ("B", "KB", "MB", "GB", "TB"):
+            if abs(num_bytes) < 1024.0:
+                return f"{num_bytes:.2f} {unit}"
+            num_bytes /= 1024.0
+        return f"{num_bytes:.2f} PB"
+
+    def _update_estimated_size(self):
+        try:
+            count = int(self.file_count_var.get())
+            if count <= 0:
+                raise ValueError
+            mult = self._get_unit_multiplier()
+
+            if self.size_mode_var.get() == "fixed":
+                avg_size = float(self.fixed_size_var.get()) * mult
+            else:
+                min_s = float(self.min_size_var.get()) * mult
+                max_s = float(self.max_size_var.get()) * mult
+                avg_size = (min_s + max_s) / 2.0
+
+            if avg_size < 0:
+                raise ValueError
+
+            self.estimated_total_var.set(f"~{self._format_bytes(count * avg_size)}")
+        except ValueError:
+            self.estimated_total_var.set("Invalid")
+
+    def _browse_folder(self):
+        selected = filedialog.askdirectory(
+            initialdir=self.output_dir_var.get() or os.path.expanduser("~")
+        )
+        if selected:
+            self.output_dir_var.set(selected)
+
+    def _open_output_folder(self):
+        path = self.output_dir_var.get().strip()
+        if not path:
+            return
+        os.makedirs(path, exist_ok=True)
+        try:
+            if sys.platform == "win32":
+                os.startfile(path)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", path])
+            else:
+                subprocess.Popen(["xdg-open", path])
+        except Exception as exc:
+            messagebox.showerror("Error", f"Could not open folder:\n{exc}")
+
+    def _collect_extensions(self) -> list:
+        exts = [ext for ext, var in self.preset_extensions.items() if var.get()]
+        raw_custom = self.custom_ext_var.get().strip()
+        if raw_custom:
+            for item in raw_custom.split(","):
+                cleaned = item.strip()
+                if cleaned:
+                    if not cleaned.startswith("."):
+                        cleaned = "." + cleaned
+                    if cleaned not in exts:
+                        exts.append(cleaned)
+        return exts
+
+    def _validate_inputs(self) -> dict:
+        out_dir = self.output_dir_var.get().strip()
+        if not out_dir:
+            raise ValueError("Please specify a valid output directory.")
+
+        try:
+            count = int(self.file_count_var.get())
+            if count <= 0:
+                raise ValueError
+        except ValueError:
+            raise ValueError("Number of files must be a positive integer.")
+
+        try:
+            if self.size_mode_var.get() == "fixed":
+                val = float(self.fixed_size_var.get())
+                if val < 0:
+                    raise ValueError
+                min_val = max_val = val
+            else:
+                min_val = float(self.min_size_var.get())
+                max_val = float(self.max_size_var.get())
+                if min_val < 0 or max_val < min_val:
+                    raise ValueError
+        except ValueError:
+            raise ValueError("Please enter valid non-negative file sizes (Min <= Max).")
+
+        extensions = self._collect_extensions()
+        if not extensions:
+            raise ValueError("Select at least one file extension or enter a custom one.")
+
+        try:
+            folder_limit = int(self.files_per_folder_var.get())
+            if folder_limit <= 0:
+                raise ValueError
+        except ValueError:
+            raise ValueError("Max files per folder must be a positive integer.")
+
+        try:
+            thread_count = int(self.thread_count_var.get())
+            if not (1 <= thread_count <= 128):
+                raise ValueError
+        except ValueError:
+            raise ValueError("Worker threads must be between 1 and 128.")
+
+        mult = self._get_unit_multiplier()
+        return {
+            "out_dir": out_dir,
+            "count": count,
+            "min_bytes": int(min_val * mult),
+            "max_bytes": int(max_val * mult),
+            "extensions": extensions,
+            "random_mode": self.random_mode_var.get(),
+            "naming_pattern": self.naming_pattern_var.get(),
+            "prefix": self.file_prefix_var.get().strip() or "file",
+            "use_subfolders": self.subfolder_split_var.get(),
+            "folder_limit": folder_limit,
+            "thread_count": thread_count,
+        }
+
+    def _start_generation(self):
+        if self.is_running:
+            return
+
+        try:
+            config = self._validate_inputs()
+        except ValueError as err:
+            messagebox.showwarning("Invalid Configuration", str(err))
+            return
+
+        avg_bytes = (config["min_bytes"] + config["max_bytes"]) / 2
+        total_est = config["count"] * avg_bytes
+        if total_est > 50 * (1024 ** 3):
+            proceed = messagebox.askyesno(
+                "Large Disk Usage Warning",
+                f"You are about to generate approximately {self._format_bytes(total_est)} "
+                f"across {config['count']:,} files.\n\nDo you want to proceed?",
+            )
+            if not proceed:
+                return
+
+        self.is_running = True
+        self.stop_event.clear()
+        self.start_btn.config(state="disabled")
+        self.stop_btn.config(state="normal")
+        self.sparkline.reset()
+        self.progress_bar.set_progress(0, config["count"])
+        self.stat_files_var.set(f"0 / {config['count']:,}")
+        self.stat_data_var.set("0.00 MB")
+        self.stat_speed_var.set("0.0 MB/s")
+        self.stat_time_var.set("0.0s")
+
+        self.worker_thread = threading.Thread(
+            target=self._generation_worker,
+            args=(config,),
+            daemon=True,
+        )
+        self.worker_thread.start()
+
+    def _stop_generation(self):
+        if self.is_running:
+            self.stop_event.set()
+            self.status_text_var.set("Stopping... finishing active writes...")
+            self.stop_btn.config(state="disabled")
+
+    def _generate_filename(
+        self, index: int, total: int, pattern: str, prefix: str, ext: str
+    ) -> str:
+        pad = max(4, len(str(total)))
+        if pattern.startswith("Prefix + Index"):
+            base = f"{prefix}_{index:0{pad}d}"
+        elif pattern.startswith("UUIDv4"):
+            base = str(uuid.uuid4())
+        elif pattern.startswith("Random Alphanumeric"):
+            chars = string.ascii_letters + string.digits
+            base = "".join(random.choices(chars, k=16))
+        else:
+            ts = int(time.time() * 1000)
+            base = f"{prefix}_{ts}_{index:0{pad}d}"
+        return f"{base}{ext}"
+
+    def _build_chunk_producer(self, mode: str):
+        pool_size = 16 * 1024 * 1024  # 16 MB shared high-entropy ring buffer
+
+        if mode.startswith("Fast OS Cryptographic"):
+            return lambda n, ext: os.urandom(n)
+
+        elif mode.startswith("Pseudo-Random Bytes"):
+            return lambda n, ext: random.randbytes(n)
+
+        elif mode.startswith("Readable ASCII"):
+            table = self._ascii_trans_table
+            return lambda n, ext: os.urandom(n).translate(table)
+
+        elif mode.startswith("Structured Fake Data"):
+            pools = {}
+            levels = ("INFO", "WARN", "DEBUG", "ERROR")
+            services = ("auth-api", "worker-01", "db-shard", "cache-node", "gateway")
+
+            for target_ext in (".json", ".csv", ".xml", ".default"):
+                lines = []
+                cur = 0
+                while cur < pool_size:
+                    if target_ext == ".json":
+                        rec = (
+                            f'{{"id":{random.randint(1, 9999999)},'
+                            f'"service":"{random.choice(services)}",'
+                            f'"latency_ms":{random.uniform(0.5, 450.0):.2f},'
+                            f'"ok":{random.choice(["true", "false"])}}}\n'
+                        )
+                    elif target_ext == ".csv":
+                        rec = (
+                            f"{random.randint(100000, 999999)},"
+                            f"{random.choice(services)},"
+                            f"{random.choice(levels)},"
+                            f"{random.uniform(10.0, 9999.9):.2f}\n"
+                        )
+                    elif target_ext == ".xml":
+                        rec = (
+                            f'<event id="{random.randint(1, 999999)}" '
+                            f'level="{random.choice(levels)}">'
+                            f"{random.getrandbits(64):016x}</event>\n"
+                        )
+                    else:
+                        rec = (
+                            f"2026-12-01T{random.randint(0,23):02d}:{random.randint(0,59):02d}:{random.randint(0,59):02d}Z "
+                            f"[{random.choice(levels)}] [{random.choice(services)}] "
+                            f"tx={random.getrandbits(64):016x} status=200\n"
+                        )
+                    lines.append(rec)
+                    cur += len(rec)
+                pools[target_ext] = memoryview(
+                    "".join(lines).encode("utf-8")[:pool_size]
+                )
+
+            def structured_chunk(n: int, ext: str):
+                mv = pools.get(ext, pools[".default"])
+                if n < pool_size:
+                    offset = random.randint(0, pool_size - n)
+                    return mv[offset : offset + n]
+                return mv[:n]
+
+            return structured_chunk
+
+        elif mode.startswith("Sparse / Zero-Filled"):
+            zero_mv = memoryview(bytearray(pool_size))
+            return lambda n, ext: zero_mv[:n] if n <= pool_size else zero_mv
+
+        else:
+            seed_mv = memoryview(os.urandom(pool_size))
+            return lambda n, ext: seed_mv[:n] if n <= pool_size else seed_mv
+
+    def _generation_worker(self, config: dict):
+        start_time = time.perf_counter()
+        total_files = config["count"]
+        out_dir = config["out_dir"]
+        chunk_size = 8 * 1024 * 1024  # 8 MB write chunks
+
+        bytes_written = 0
+        files_created = 0
+        last_file_name = ""
+        stats_lock = threading.Lock()
+        first_error = None
+
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+
+            use_subfolders = (
+                config["use_subfolders"] and total_files > config["folder_limit"]
+            )
+            if use_subfolders:
+                num_batches = (total_files - 1) // config["folder_limit"] + 1
+                for b_idx in range(1, num_batches + 1):
+                    os.makedirs(
+                        os.path.join(out_dir, f"batch_{b_idx:04d}"), exist_ok=True
+                    )
+
+            chunk_producer = self._build_chunk_producer(config["random_mode"])
+
+            def create_single_file(idx: int):
+                nonlocal bytes_written, files_created, last_file_name, first_error
+                if self.stop_event.is_set() or first_error is not None:
+                    return
+
+                try:
+                    if use_subfolders:
+                        batch_idx = (idx - 1) // config["folder_limit"] + 1
+                        target_dir = os.path.join(out_dir, f"batch_{batch_idx:04d}")
+                    else:
+                        target_dir = out_dir
+
+                    ext = random.choice(config["extensions"])
+                    filename = self._generate_filename(
+                        idx, total_files, config["naming_pattern"], config["prefix"], ext
+                    )
+                    filepath = os.path.join(target_dir, filename)
+
+                    if config["min_bytes"] == config["max_bytes"]:
+                        target_size = config["min_bytes"]
+                    else:
+                        target_size = random.randint(
+                            config["min_bytes"], config["max_bytes"]
+                        )
+
+                    remaining = target_size
+                    local_written = 0
+
+                    with open(
+                        filepath,
+                        "wb",
+                        buffering=min(chunk_size, max(4096, target_size)),
+                    ) as f:
+                        while remaining > 0:
+                            if self.stop_event.is_set():
+                                break
+                            to_write = min(chunk_size, remaining)
+                            data = chunk_producer(to_write, ext)
+                            f.write(data)
+                            written_now = len(data)
+                            remaining -= written_now
+                            local_written += written_now
+
+                            if target_size > chunk_size * 2:
+                                with stats_lock:
+                                    bytes_written += local_written
+                                    last_file_name = filename
+                                local_written = 0
+
+                    with stats_lock:
+                        bytes_written += local_written
+                        if not self.stop_event.is_set():
+                            files_created += 1
+                            last_file_name = filename
+
+                except Exception as exc:
+                    with stats_lock:
+                        if first_error is None:
+                            first_error = str(exc)
+                    self.stop_event.set()
+
+            with ThreadPoolExecutor(max_workers=config["thread_count"]) as executor:
+                window_size = config["thread_count"] * 64
+                next_idx = 1
+
+                while next_idx <= total_files and not self.stop_event.is_set():
+                    end_idx = min(total_files, next_idx + window_size - 1)
+                    futures = [
+                        executor.submit(create_single_file, i)
+                        for i in range(next_idx, end_idx + 1)
+                    ]
+                    next_idx = end_idx + 1
+
+                    while any(not f.done() for f in futures):
+                        if self.stop_event.is_set():
+                            break
+                        time.sleep(0.1)
+                        with stats_lock:
+                            snap_files = files_created
+                            snap_bytes = bytes_written
+                            snap_name = last_file_name
+                        self._schedule_ui_update(
+                            snap_files, total_files, snap_bytes, start_time, snap_name
+                        )
+
+            elapsed = max(0.001, time.perf_counter() - start_time)
+            was_stopped = self.stop_event.is_set() and first_error is None
+            self.root.after(
+                0,
+                self._on_generation_finished,
+                files_created,
+                total_files,
+                bytes_written,
+                elapsed,
+                was_stopped,
+                first_error,
+            )
+
+        except Exception as exc:
+            elapsed = max(0.001, time.perf_counter() - start_time)
+            self.root.after(
+                0,
+                self._on_generation_finished,
+                files_created,
+                total_files,
+                bytes_written,
+                elapsed,
+                False,
+                str(exc),
+            )
+
+    def _schedule_ui_update(
+        self,
+        files_done: int,
+        total_files: int,
+        bytes_written: int,
+        start_time: float,
+        current_name: str,
+    ):
+        elapsed = max(0.001, time.perf_counter() - start_time)
+        mb_written = bytes_written / (1024 ** 2)
+        speed_mbs = mb_written / elapsed
+
+        def _update():
+            self.progress_bar.set_progress(files_done, total_files)
+            self.sparkline.push(speed_mbs)
+            self.status_text_var.set(f"Writing: {current_name}")
+            self.stat_files_var.set(f"{files_done:,} / {total_files:,}")
+            self.stat_data_var.set(self._format_bytes(bytes_written))
+            self.stat_speed_var.set(f"{speed_mbs:,.1f} MB/s")
+            self.stat_time_var.set(f"{elapsed:.1f}s")
+
+        self.root.after(0, _update)
+
+    def _on_generation_finished(
+        self,
+        files_created: int,
+        total_files: int,
+        bytes_written: int,
+        elapsed: float,
+        was_stopped: bool,
+        error_msg: str | None,
+    ):
+        self.is_running = False
+        self.start_btn.config(state="normal")
+        self.stop_btn.config(state="disabled")
+        self.progress_bar.set_progress(files_created, total_files)
+
+        mb_written = bytes_written / (1024 ** 2)
+        speed_mbs = mb_written / elapsed
+        self.sparkline.push(speed_mbs)
+
+        self.stat_files_var.set(f"{files_created:,} / {total_files:,}")
+        self.stat_data_var.set(self._format_bytes(bytes_written))
+        self.stat_speed_var.set(f"{speed_mbs:,.1f} MB/s")
+        self.stat_time_var.set(f"{elapsed:.2f}s")
+
+        if error_msg:
+            self.status_text_var.set("Generation failed due to an error.")
+            messagebox.showerror(
+                "Generation Error", f"An error occurred:\n{error_msg}"
+            )
+        elif was_stopped:
+            self.status_text_var.set(
+                f"Stopped after {files_created:,} files ({elapsed:.2f}s)."
+            )
+        else:
+            self.status_text_var.set(
+                f"Done — {files_created:,} files created in {elapsed:.2f}s!"
+            )
+
+
+def main():
+    root = tk.Tk()
+    app = BulkRandomFileGeneratorApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
