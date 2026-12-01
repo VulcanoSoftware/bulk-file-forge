@@ -47,12 +47,3 @@ python main.py
 ```
 
 Pick an output folder, set the file count and sizes, choose extensions, data mode, and naming — then hit **Generate**.
-
-## ⚙️ Releases
-
-Cutting a release is one command — the workflow builds all five binaries and attaches them to the release automatically:
-
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
