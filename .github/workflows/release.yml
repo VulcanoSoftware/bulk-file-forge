@@ -23,7 +23,7 @@ jobs:
             artifact: BulkFileForge-linux-arm64
           - os: macos-15-intel
             artifact: BulkFileForge-macos-x64
-          - os: macos-latest
+          - os: macos-15
             artifact: BulkFileForge-macos-arm64
 
     steps:
