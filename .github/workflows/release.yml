@@ -38,25 +38,37 @@ jobs:
       - name: Install PyInstaller
         run: python -m pip install --upgrade pip pyinstaller
 
-      - name: Build binary
+      - name: Build binary (Windows / Linux)
+        if: runner.os != 'macOS'
         run: >
           pyinstaller --clean --noconfirm --onefile --windowed
           --name BulkFileForge main.py
 
-      - name: Rename artifact
+      - name: Build app bundle (macOS)
+        if: runner.os == 'macOS'
+        run: >
+          pyinstaller --clean --noconfirm --onedir --windowed
+          --name BulkFileForge main.py
+
+      - name: Package artifact
         shell: bash
-        run: mv dist/BulkFileForge* dist/${{ matrix.artifact }}
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            (cd dist && zip -q -r -y "${{ matrix.artifact }}.zip" BulkFileForge.app)
+          else
+            mv dist/BulkFileForge* dist/${{ matrix.artifact }}
+          fi
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: dist/${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}*
           if-no-files-found: error
 
       - name: Attach binary to GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/${{ matrix.artifact }}
+          files: dist/${{ matrix.artifact }}*
           fail_on_unmatched_files: true

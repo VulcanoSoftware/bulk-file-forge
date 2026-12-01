@@ -12,7 +12,7 @@ Ready-to-run binaries are built automatically on every commit:
 | --- | --- |
 | Windows x64 | `BulkFileForge-windows-x64.exe` |
 | Linux x64 / ARM64 | `BulkFileForge-linux-x64` / `BulkFileForge-linux-arm64` |
-| macOS Intel / Apple Silicon | `BulkFileForge-macos-x64` / `BulkFileForge-macos-arm64` |
+| macOS Intel / Apple Silicon | `BulkFileForge-macos-x64.zip` / `BulkFileForge-macos-arm64.zip` (`.app` bundles) |
 
 Grab them from the [Releases](https://github.com/VulcanoSoftware/bulk-file-forge/releases) page, or from the artifacts of any [Actions](https://github.com/VulcanoSoftware/bulk-file-forge/actions) run.
 
