@@ -66,9 +66,26 @@ jobs:
           path: dist/${{ matrix.artifact }}*
           if-no-files-found: error
 
-      - name: Attach binary to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
+  release:
+    name: Publish to GitHub Releases
+    needs: build
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/${{ matrix.artifact }}*
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'Latest Build' }}
+          prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+          files: dist/*
           fail_on_unmatched_files: true
