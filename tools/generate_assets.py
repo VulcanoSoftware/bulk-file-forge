@@ -1,27 +1,38 @@
-"""Generates the PNG icon assets used by the Bulk File Forge UI.
+"""Generates the Frutiger Aero style PNG icon assets used by the UI.
 
 Run from the repository root:  python tools/generate_assets.py
-Standard library only; every icon is drawn procedurally with supersampling.
+Standard library only; every icon is drawn procedurally with supersampling,
+glossy glass tiles, soft drop shadows, and light rims.
 """
 
+import math
 import os
 import struct
 import zlib
 
 OUT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
 
+SUB = 5
+SHADOW_COLOR = (16, 38, 60)
+SHADOW_OFFSET = (0.045, 0.06)
+
 BOLT_POINTS = (
-    0.58, 0.04, 0.24, 0.56, 0.47, 0.56,
-    0.36, 0.96, 0.76, 0.40, 0.52, 0.40, 0.70, 0.04,
+    0.60, 0.03, 0.22, 0.55, 0.46, 0.55,
+    0.34, 0.97, 0.78, 0.42, 0.52, 0.42, 0.72, 0.03,
 )
 
 PLAY_POINTS = (
-    0.30, 0.16, 0.30, 0.84, 0.82, 0.50,
+    0.30, 0.14, 0.30, 0.86, 0.84, 0.50,
 )
 
 FLAME_POINTS = (
-    0.50, 0.05, 0.70, 0.34, 0.76, 0.58,
-    0.62, 0.84, 0.38, 0.84, 0.24, 0.58, 0.30, 0.34,
+    0.50, 0.04, 0.66, 0.26, 0.78, 0.50, 0.74, 0.70,
+    0.60, 0.86, 0.40, 0.86, 0.26, 0.70, 0.22, 0.50, 0.34, 0.26,
+)
+
+FLAME_HOLE = (
+    0.50, 0.30, 0.62, 0.50, 0.58, 0.66,
+    0.50, 0.76, 0.42, 0.66, 0.38, 0.50,
 )
 
 
@@ -29,8 +40,12 @@ def _hex_to_rgb(color):
     return tuple(int(color[i : i + 2], 16) for i in (1, 3, 5))
 
 
-def _mix(c1, c2, t):
+def _mix_rgb(c1, c2, t):
     return tuple(int(round(a + (b - a) * t)) for a, b in zip(c1, c2))
+
+
+def _clamp01(x):
+    return max(0.0, min(1.0, x))
 
 
 def _point_in_poly(px, py, pts):
@@ -61,44 +76,53 @@ def _sd_segment(px, py, ax, ay, bx, by, w):
 
 
 def _alpha(d, aa=0.04):
-    return max(0.0, min(1.0, 0.5 - d / aa))
+    return _clamp01(0.5 - d / aa)
+
+
+def _rr(u, v, cx, cy, hx, hy, r, aa=0.035):
+    return _alpha(_sd_round_rect(u, v, cx, cy, hx, hy, r), aa)
+
+
+def _poly(u, v, pts):
+    return 1.0 if _point_in_poly(u, v, pts) else 0.0
 
 
 def _shape_bolt(u, v):
-    return 1.0 if _point_in_poly(u, v, BOLT_POINTS) else 0.0
+    return _poly(u, v, BOLT_POINTS)
 
 
 def _shape_play(u, v):
-    return 1.0 if _point_in_poly(u, v, PLAY_POINTS) else 0.0
-
-
-def _shape_flame(u, v):
-    return 1.0 if _point_in_poly(u, v, FLAME_POINTS) else 0.0
+    return _poly(u, v, PLAY_POINTS)
 
 
 def _shape_stop(u, v):
-    return _alpha(_sd_round_rect(u, v, 0.5, 0.5, 0.27, 0.27, 0.09))
+    return _rr(u, v, 0.5, 0.5, 0.28, 0.28, 0.10)
 
 
 def _shape_folder(u, v):
-    tab = _alpha(_sd_round_rect(u, v, 0.30, 0.26, 0.17, 0.075, 0.05))
-    body = _alpha(_sd_round_rect(u, v, 0.50, 0.56, 0.36, 0.26, 0.08))
+    tab = _rr(u, v, 0.28, 0.24, 0.18, 0.085, 0.05)
+    body = _rr(u, v, 0.50, 0.58, 0.37, 0.24, 0.085)
     return max(tab, body)
 
 
 def _shape_folder_open(u, v):
-    folder = _shape_folder(u, v)
-    ring = _alpha(abs(((u - 0.64) ** 2 + (v - 0.60) ** 2) ** 0.5 - 0.15), 0.03)
-    handle = _alpha(_sd_segment(u, v, 0.74, 0.70, 0.87, 0.83, 0.045), 0.03)
-    lens = max(ring, handle)
-    return max(folder, lens)
+    folder = max(
+        _rr(u, v, 0.26, 0.22, 0.15, 0.07, 0.045),
+        _rr(u, v, 0.44, 0.52, 0.32, 0.22, 0.075),
+    )
+    ring = _alpha(abs(((u - 0.66) ** 2 + (v - 0.62) ** 2) ** 0.5 - 0.16) - 0.055, 0.04)
+    handle = _alpha(_sd_segment(u, v, 0.77, 0.73, 0.88, 0.84, 0.06), 0.05)
+    return max(folder, ring, handle)
 
 
 def _shape_file(u, v):
-    body = _sd_round_rect(u, v, 0.5, 0.5, 0.27, 0.38, 0.08)
-    if body >= 0.0:
+    if _sd_round_rect(u, v, 0.5, 0.5, 0.28, 0.39, 0.09) >= 0.0:
         return 0.0
-    if u > 0.60 and v < 0.28 and (u - 0.60) + (0.28 - v) > 0.16:
+    if u > 0.58 and v < 0.30 and (u - 0.58) > (v - 0.11):
+        return 0.0
+    if 0.30 <= u <= 0.70 and (0.46 <= v <= 0.52 or 0.60 <= v <= 0.66):
+        return 0.0
+    if u >= 0.58 and 0.11 <= v <= 0.30 and abs((u - 0.58) - (v - 0.11)) < 0.022:
         return 0.0
     return 1.0
 
@@ -109,104 +133,137 @@ def _shape_chart(u, v):
         (0.50, 0.60, 0.075, 0.30),
         (0.78, 0.48, 0.075, 0.42),
     )
-    return max(_alpha(_sd_round_rect(u, v, cx, cy, hx, hy, 0.04)) for cx, cy, hx, hy in bars)
+    return max(_rr(u, v, cx, cy, hx, hy, 0.05) for cx, cy, hx, hy in bars)
 
 
 def _shape_box(u, v):
-    lid = _alpha(_sd_round_rect(u, v, 0.5, 0.26, 0.38, 0.07, 0.04))
-    body = _alpha(_sd_round_rect(u, v, 0.5, 0.62, 0.30, 0.26, 0.06))
-    return max(lid, body)
+    cov = max(
+        _rr(u, v, 0.5, 0.24, 0.40, 0.08, 0.045),
+        _rr(u, v, 0.5, 0.62, 0.32, 0.28, 0.07),
+    )
+    if 0.465 <= u <= 0.535 and 0.16 <= v <= 0.90:
+        return 0.0
+    return cov
 
 
 def _shape_database(u, v):
     body = 0.18 <= u <= 0.82 and 0.22 <= v <= 0.80
-    top = ((u - 0.5) / 0.32) ** 2 + ((v - 0.22) / 0.11) ** 2 <= 1.0
-    bottom = ((u - 0.5) / 0.32) ** 2 + ((v - 0.80) / 0.11) ** 2 <= 1.0
-    cyl = body or top or bottom
-    gap = 0.40 <= v <= 0.45 or 0.58 <= v <= 0.63
-    return 1.0 if cyl and not gap else 0.0
+    top = ((u - 0.5) / 0.32) ** 2 + ((v - 0.22) / 0.115) ** 2 <= 1.0
+    bottom = ((u - 0.5) / 0.32) ** 2 + ((v - 0.80) / 0.115) ** 2 <= 1.0
+    if not (body or top or bottom):
+        return 0.0
+    if 0.40 <= v <= 0.455 or 0.585 <= v <= 0.64:
+        return 0.0
+    return 1.0
 
 
 def _shape_gauge(u, v):
-    ring = _alpha(abs(((u - 0.5) ** 2 + (v - 0.56) ** 2) ** 0.5 - 0.34), 0.05)
-    needle = _alpha(_sd_segment(u, v, 0.5, 0.56, 0.72, 0.36, 0.045), 0.04)
-    return max(ring, needle)
+    d = ((u - 0.5) ** 2 + (v - 0.56) ** 2) ** 0.5
+    ring = _alpha(abs(d - 0.33) - 0.075, 0.04) if v <= 0.74 else 0.0
+    needle = _alpha(_sd_segment(u, v, 0.5, 0.56, 0.68, 0.40, 0.075), 0.08)
+    dot = 1.0 if d <= 0.10 else 0.0
+    ticks = 0.0
+    return max(ring, needle, dot)
 
 
 def _shape_clock(u, v):
-    ring = _alpha(abs(((u - 0.5) ** 2 + (v - 0.5) ** 2) ** 0.5 - 0.36), 0.05)
-    hand_v = _alpha(_sd_segment(u, v, 0.5, 0.5, 0.5, 0.28, 0.04), 0.04)
-    hand_h = _alpha(_sd_segment(u, v, 0.5, 0.5, 0.66, 0.58, 0.04), 0.04)
-    return max(ring, hand_v, hand_h)
+    d = ((u - 0.5) ** 2 + (v - 0.5) ** 2) ** 0.5
+    ring = _alpha(abs(d - 0.36) - 0.07, 0.04)
+    hand_v = _alpha(_sd_segment(u, v, 0.5, 0.5, 0.5, 0.28, 0.06), 0.08)
+    hand_h = _alpha(_sd_segment(u, v, 0.5, 0.5, 0.64, 0.57, 0.06), 0.08)
+    dot = 1.0 if d <= 0.08 else 0.0
+    return max(ring, hand_v, hand_h, dot)
 
 
 def _shape_files(u, v):
-    back = _alpha(_sd_round_rect(u, v, 0.60, 0.38, 0.23, 0.27, 0.06))
-    front = _alpha(_sd_round_rect(u, v, 0.40, 0.62, 0.23, 0.27, 0.06))
+    back = _rr(u, v, 0.60, 0.36, 0.24, 0.28, 0.06)
+    front = _rr(u, v, 0.40, 0.64, 0.24, 0.28, 0.06)
+    if 0.26 <= u <= 0.54 and (0.58 <= v <= 0.625 or 0.68 <= v <= 0.725):
+        front = 0.0
     return max(back, front)
 
 
-def _tile(u, v, base_color):
-    d = _sd_round_rect(u, v, 0.5, 0.5, 0.46, 0.46, 0.18)
-    a = _alpha(d, 0.05)
-    hi = _mix(base_color, (255, 255, 255), 0.45)
-    lo = _mix(base_color, (0, 0, 0), 0.35)
-    r, g, b = _mix(hi, lo, (u + v) / 2.0)
-    return a, r, g, b
+def _shape_flame(u, v):
+    return _poly(u, v, FLAME_POINTS) * (1.0 - _poly(u, v, FLAME_HOLE))
+
+
+def _tile_pixel(u, v, base):
+    sd = _sd_round_rect(u, v, 0.5, 0.5, 0.46, 0.46, 0.18)
+    a = _alpha(sd, 0.05)
+    if a <= 0.0:
+        return 0.0, (0, 0, 0)
+    t = _clamp01((v - 0.05) / 0.90)
+    top = _mix_rgb(base, (255, 255, 255), 0.55)
+    bottom = _mix_rgb(base, (0, 0, 0), 0.28)
+    rgb = _mix_rgb(top, bottom, t)
+    gloss = ((u - 0.5) / 0.42) ** 2 + ((v - 0.27) / 0.21) ** 2
+    if gloss <= 1.0:
+        rgb = _mix_rgb(rgb, (255, 255, 255), 0.30 * (1.0 - gloss))
+    rim = _alpha(abs(sd + 0.035), 0.025)
+    if rim > 0.0:
+        rgb = _mix_rgb(rgb, (255, 255, 255), 0.45 * rim)
+    return a, rgb
 
 
 SPECS = (
-    ("app_icon.png", 64, "tile", "#00f0ff", _shape_bolt),
-    ("hero_bolt.png", 30, "plain", "#00f0ff", _shape_bolt),
-    ("section_folder.png", 28, "tile", "#00f0ff", _shape_folder),
-    ("section_file.png", 28, "tile", "#6366f1", _shape_file),
-    ("section_bolt.png", 28, "tile", "#c084fc", _shape_bolt),
-    ("section_chart.png", 28, "tile", "#10b981", _shape_chart),
-    ("btn_play.png", 18, "plain", "#ffffff", _shape_play),
-    ("btn_play_disabled.png", 18, "plain", "#5a6b84", _shape_play),
-    ("btn_stop.png", 18, "plain", "#ffffff", _shape_stop),
-    ("btn_stop_disabled.png", 18, "plain", "#5a6b84", _shape_stop),
-    ("btn_folder.png", 18, "plain", "#ffffff", _shape_folder),
-    ("btn_browse.png", 18, "plain", "#00f0ff", _shape_folder_open),
-    ("preset_bolt.png", 16, "plain", "#00f0ff", _shape_bolt),
-    ("preset_box.png", 16, "plain", "#818cf8", _shape_box),
-    ("preset_flame.png", 16, "plain", "#c084fc", _shape_flame),
-    ("kpi_files.png", 16, "plain", "#b6c2d6", _shape_files),
-    ("kpi_data.png", 16, "plain", "#00f0ff", _shape_database),
-    ("kpi_speed.png", 16, "plain", "#10b981", _shape_gauge),
-    ("kpi_time.png", 16, "plain", "#c084fc", _shape_clock),
+    ("app_icon.png", 64, "tile", "#2f9be0", _shape_bolt),
+    ("hero_bolt.png", 32, "plain", "#1e8fd5", _shape_bolt),
+    ("section_folder.png", 30, "tile", "#2f9be0", _shape_folder),
+    ("section_file.png", 30, "tile", "#5b74c9", _shape_file),
+    ("section_bolt.png", 30, "tile", "#8a6fd1", _shape_bolt),
+    ("section_chart.png", 30, "tile", "#3aa757", _shape_chart),
+    ("btn_play.png", 20, "plain", "#ffffff", _shape_play),
+    ("btn_play_disabled.png", 20, "plain", "#93a7b8", _shape_play),
+    ("btn_stop.png", 20, "plain", "#ffffff", _shape_stop),
+    ("btn_stop_disabled.png", 20, "plain", "#93a7b8", _shape_stop),
+    ("btn_folder.png", 20, "plain", "#ffffff", _shape_folder),
+    ("btn_browse.png", 20, "plain", "#1e8fd5", _shape_folder_open),
+    ("preset_bolt.png", 18, "plain", "#1e8fd5", _shape_bolt),
+    ("preset_box.png", 18, "plain", "#5b74c9", _shape_box),
+    ("preset_flame.png", 18, "plain", "#8a6fd1", _shape_flame),
+    ("kpi_files.png", 18, "plain", "#6f89a3", _shape_files),
+    ("kpi_data.png", 18, "plain", "#1e8fd5", _shape_database),
+    ("kpi_speed.png", 18, "plain", "#3aa757", _shape_gauge),
+    ("kpi_time.png", 18, "plain", "#8a6fd1", _shape_clock),
 )
-
-SUB = 4
 
 
 def _render(size, mode, color_hex, shape):
     color = _hex_to_rgb(color_hex)
     rows = bytearray()
-    step = 1.0 / (size * SUB)
     for y in range(size):
         rows.append(0)
         for x in range(size):
-            r = g = b = a_acc = 0.0
+            r_acc = g_acc = b_acc = a_acc = 0.0
             for sy in range(SUB):
                 for sx in range(SUB):
                     u = (x + (sx + 0.5) / SUB) / size
                     v = (y + (sy + 0.5) / SUB) / size
-                    cover = max(0.0, min(1.0, shape(u, v)))
                     if mode == "tile":
-                        ta, tr, tg, tb = _tile(u, v, color)
-                        if cover > 0.0:
-                            k = cover
-                            tr = tr + (255 - tr) * k
-                            tg = tg + (255 - tg) * k
-                            tb = tb + (255 - tb) * k
+                        ta, trgb = _tile_pixel(u, v, color)
+                        shadow = _clamp01(shape(u - SHADOW_OFFSET[0], v - SHADOW_OFFSET[1])) * 0.30
+                        if shadow > 0.0:
+                            trgb = _mix_rgb(trgb, SHADOW_COLOR, shadow)
+                        cov = _clamp01(shape(u, v))
+                        if cov > 0.0:
+                            trgb = _mix_rgb(trgb, (255, 255, 255), cov)
                         alpha = ta
+                        rgb = trgb
                     else:
-                        tr, tg, tb = color
-                        alpha = cover
-                    r += tr * alpha
-                    g += tg * alpha
-                    b += tb * alpha
+                        cov = _clamp01(shape(u, v))
+                        shadow = _clamp01(shape(u - SHADOW_OFFSET[0], v - SHADOW_OFFSET[1])) * 0.28
+                        alpha = max(cov, shadow)
+                        wsum = cov + shadow
+                        if wsum > 0.0:
+                            rgb = tuple(
+                                int(round((color[i] * cov + SHADOW_COLOR[i] * shadow) / wsum))
+                                for i in range(3)
+                            )
+                        else:
+                            rgb = SHADOW_COLOR
+                    r_acc += rgb[0] * alpha
+                    g_acc += rgb[1] * alpha
+                    b_acc += rgb[2] * alpha
                     a_acc += alpha
             n = SUB * SUB
             if a_acc <= 0.0:
@@ -214,9 +271,9 @@ def _render(size, mode, color_hex, shape):
             else:
                 rows.extend(
                     (
-                        int(r / a_acc),
-                        int(g / a_acc),
-                        int(b / a_acc),
+                        int(r_acc / a_acc),
+                        int(g_acc / a_acc),
+                        int(b_acc / a_acc),
                         int(255 * a_acc / n),
                     )
                 )
