@@ -2,7 +2,6 @@ import os
 import sys
 import time
 import uuid
-import math
 import random
 import string
 import threading
@@ -96,47 +95,6 @@ def _png_photo_data(width: int, height: int, pixel_fn) -> str:
         + _chunk(b"IEND", b"")
     )
     return base64.b64encode(png).decode("ascii")
-
-
-def _render_banner_data(width: int, height: int) -> str:
-    top = _hex_to_rgb("#101d3d")
-    bottom = _hex_to_rgb("#0a1226")
-    orbs = (
-        (0.14, 0.60, 0.85, (0, 240, 255)),
-        (0.50, 0.25, 0.75, (99, 102, 241)),
-        (0.88, 0.75, 0.90, (192, 132, 252)),
-    )
-    radius = min(22, height // 4)
-
-    def pixel(x, y):
-        r, g, b = _mix(top, bottom, y / max(1, height - 1))
-        if x % 36 == 0 or y % 26 == 0:
-            r += 5
-            g += 16
-            b += 22
-        fx, fy = x / width, y / height
-        for ox, oy, osize, oc in orbs:
-            dx = (fx - ox) * (width / height)
-            dy = fy - oy
-            d = math.sqrt(dx * dx + dy * dy) / osize
-            if d < 1.0:
-                k = (1.0 - d) ** 2 * 0.85
-                r += oc[0] * k
-                g += oc[1] * k
-                b += oc[2] * k
-        if min(x, y, width - 1 - x, height - 1 - y) < 2:
-            r, g, b = _mix((r, g, b), (0, 240, 255), 0.30)
-        a = 255
-        near_x = min(x, width - 1 - x)
-        near_y = min(y, height - 1 - y)
-        if near_x < radius and near_y < radius:
-            dx2 = radius - near_x - 0.5
-            dy2 = radius - near_y - 0.5
-            if dx2 * dx2 + dy2 * dy2 > radius * radius:
-                a = 0
-        return (min(255, int(r)), min(255, int(g)), min(255, int(b)), a)
-
-    return _png_photo_data(width, height, pixel)
 
 
 def _render_icon_data(accent_hex: str, glyph, size: int = 28) -> str:
@@ -406,7 +364,7 @@ class BulkRandomFileGeneratorApp:
 
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("Bulk Random File Generator — Pro Engine")
+        self.root.title("Bulk File Forge — file generator")
         self.root.geometry("1280x900")
         self.root.minsize(420, 560)
 
@@ -555,7 +513,7 @@ class BulkRandomFileGeneratorApp:
         }
         self.custom_ext_var = tk.StringVar(value="")
 
-        self.naming_pattern_var = tk.StringVar(value="Prefix + Index (file_0001)")
+        self.naming_pattern_var = tk.StringVar(value="Prefix + index (file_0001)")
         self.file_prefix_var = tk.StringVar(value="rand_file")
         self.subfolder_split_var = tk.BooleanVar(value=True)
         self.files_per_folder_var = tk.StringVar(value="1000")
@@ -563,7 +521,7 @@ class BulkRandomFileGeneratorApp:
         self.thread_count_var = tk.StringVar(value=default_threads)
 
         self.random_mode_var = tk.StringVar(
-            value="Fast OS Cryptographic Bytes (os.urandom)"
+            value="Random bytes (secure, realistic data)"
         )
 
         # Live Telemetry Variables
@@ -614,10 +572,8 @@ class BulkRandomFileGeneratorApp:
             font=("Segoe UI", 12),
         )
 
-    def _create_section_header(
-        self, parent, number: str, title: str, badge: str, accent: str, icon=None
-    ):
-        """Builds a flashy section header with glowing number pill & category tag."""
+    def _create_section_header(self, parent, title: str, accent: str, icon=None):
+        """Builds a clean section header with icon, title, and a small accent stripe."""
         bar = tk.Frame(parent, bg=self.colors["card"])
         bar.pack(fill="x", pady=(0, 12))
 
@@ -625,17 +581,6 @@ class BulkRandomFileGeneratorApp:
             tk.Label(bar, image=icon, bg=self.colors["card"]).pack(
                 side="left", padx=(0, 10)
             )
-
-        num_lbl = tk.Label(
-            bar,
-            text=number,
-            bg=accent,
-            fg="#050811",
-            font=("Segoe UI", 10, "bold"),
-            padx=8,
-            pady=3,
-        )
-        num_lbl.pack(side="left", padx=(0, 10))
 
         tk.Label(
             bar,
@@ -645,16 +590,9 @@ class BulkRandomFileGeneratorApp:
             font=("Segoe UI", 15, "bold"),
         ).pack(side="left")
 
-        badge_lbl = tk.Label(
-            bar,
-            text=f"✦ {badge}",
-            bg=self.colors["card_alt"],
-            fg=accent,
-            font=("Segoe UI", 9, "bold"),
-            padx=8,
-            pady=3,
+        tk.Frame(bar, bg=accent, width=46, height=3).pack(
+            side="left", padx=(12, 0), pady=(7, 0)
         )
-        badge_lbl.pack(side="right")
 
     def _apply_preset(self, count: str, size: str, unit: str):
         """Applies one-click workload presets."""
@@ -719,25 +657,15 @@ class BulkRandomFileGeneratorApp:
 
         tk.Label(
             title_row,
-            text="🚀 BULK FILE FORGE",
+            text="⚡ Bulk File Forge",
             bg=self.colors["bg"],
             fg=self.colors["fg"],
             font=("Segoe UI", 28, "bold"),
         ).pack(side="left")
 
-        tk.Label(
-            title_row,
-            text="PRO ENGINE V3",
-            bg="#0e293d",
-            fg=self.colors["cyan"],
-            font=("Segoe UI", 10, "bold"),
-            padx=8,
-            pady=3,
-        ).pack(side="left", padx=(12, 0))
-
         self.subtitle_lbl = tk.Label(
             self.hero_left,
-            text="High-throughput parallelized random generator & storage stress-testing suite with advanced entropy models.",
+            text="Generate thousands of test files in seconds — pick a folder, set a size, press Start.",
             bg=self.colors["bg"],
             fg=self.colors["fg_muted"],
             font=("Segoe UI", 11),
@@ -747,10 +675,17 @@ class BulkRandomFileGeneratorApp:
 
         # Quick Presets Bar
         self.presets_bar = tk.Frame(self.hero_frame, bg=self.colors["bg"])
+        tk.Label(
+            self.presets_bar,
+            text="Quick presets:",
+            bg=self.colors["bg"],
+            fg=self.colors["fg_muted"],
+            font=("Segoe UI", 11, "bold"),
+        ).pack(side="left", padx=(0, 10))
         preset_specs = [
-            ("⚡ 10k × 512KB", "10000", "512", "KB", self.colors["cyan"]),
-            ("📦 100 × 100MB", "100", "100", "MB", self.colors["indigo"]),
-            ("🔥 1 × 10GB Stress", "1", "10", "GB", self.colors["purple"]),
+            ("10 000 × 512 KB", "10000", "512", "KB", self.colors["cyan"]),
+            ("100 × 100 MB", "100", "100", "MB", self.colors["indigo"]),
+            ("1 × 10 GB stress", "1", "10", "GB", self.colors["purple"]),
         ]
         for idx, (label, cnt, sz, un, accent_c) in enumerate(preset_specs):
             btn = tk.Button(
@@ -772,17 +707,6 @@ class BulkRandomFileGeneratorApp:
             btn.pack(side="left", padx=(0 if idx == 0 else 6, 0))
             self._bind_hover(btn, self.colors["card"], self.colors["card_alt"])
 
-        # Decorative hero banner imagery (procedurally rendered, no assets)
-        self._img_banner_wide = tk.PhotoImage(data=_render_banner_data(1000, 140))
-        self._img_banner_compact = tk.PhotoImage(data=_render_banner_data(560, 92))
-        self._img_refs.extend([self._img_banner_wide, self._img_banner_compact])
-        self.hero_banner_lbl = tk.Label(
-            self.main_container,
-            image=self._img_banner_wide,
-            bg=self.colors["bg"],
-        )
-        self.hero_banner_lbl.pack(fill="x", pady=(0, 16))
-
         # =====================================================================
         # RESPONSIVE CARDS CONTAINER
         # =====================================================================
@@ -802,9 +726,7 @@ class BulkRandomFileGeneratorApp:
         c1 = self.card_dest.inner
         self._create_section_header(
             c1,
-            "01",
-            "Destination & Dataset Scale",
-            "VOLUME & PATH",
+            "Where & how much",
             self.colors["cyan"],
             icon=self._section_icons["dest"],
         )
@@ -813,7 +735,7 @@ class BulkRandomFileGeneratorApp:
         dir_row.pack(fill="x", pady=(0, 12))
         dir_row.columnconfigure(1, weight=1)
 
-        ttk.Label(dir_row, text="Output Folder:").grid(
+        ttk.Label(dir_row, text="Save location:").grid(
             row=0, column=0, sticky="w", padx=(0, 8)
         )
         dir_entry = self._create_entry(dir_row, self.output_dir_var)
@@ -840,7 +762,7 @@ class BulkRandomFileGeneratorApp:
         self.count_mode_frame.pack(fill="x", pady=(0, 12))
 
         self.count_sub = tk.Frame(self.count_mode_frame, bg=self.colors["card"])
-        ttk.Label(self.count_sub, text="Number of Files:").pack(side="left", padx=(0, 8))
+        ttk.Label(self.count_sub, text="How many files:").pack(side="left", padx=(0, 8))
         self._create_entry(self.count_sub, self.file_count_var, width=11).pack(
             side="left", ipady=4
         )
@@ -888,7 +810,7 @@ class BulkRandomFileGeneratorApp:
         )
         tk.Label(
             self.est_pill,
-            text="EST. FOOTPRINT: ",
+            text="Total size: ",
             bg=self.colors["card_alt"],
             fg=self.colors["fg_muted"],
             font=("Segoe UI", 10, "bold"),
@@ -916,9 +838,7 @@ class BulkRandomFileGeneratorApp:
         c2 = self.card_types.inner
         self._create_section_header(
             c2,
-            "02",
-            "File Formats & Custom Extensions",
-            "FORMATS",
+            "File types",
             self.colors["indigo"],
             icon=self._section_icons["types"],
         )
@@ -945,7 +865,7 @@ class BulkRandomFileGeneratorApp:
         custom_row.pack(fill="x")
         custom_row.columnconfigure(1, weight=1)
 
-        ttk.Label(custom_row, text="Custom Ext:").grid(
+        ttk.Label(custom_row, text="Extra types:").grid(
             row=0, column=0, sticky="w", padx=(0, 8)
         )
         self._create_entry(custom_row, self.custom_ext_var).grid(
@@ -970,9 +890,7 @@ class BulkRandomFileGeneratorApp:
         c3 = self.card_rand.inner
         self._create_section_header(
             c3,
-            "03",
-            "Entropy Engine, Naming & Concurrency",
-            "ENGINE TUNING",
+            "File contents & names",
             self.colors["purple"],
             icon=self._section_icons["rand"],
         )
@@ -981,16 +899,16 @@ class BulkRandomFileGeneratorApp:
         rand_row.pack(fill="x", pady=(0, 12))
         rand_row.columnconfigure(1, weight=1)
 
-        ttk.Label(rand_row, text="Random Mode:").grid(
+        ttk.Label(rand_row, text="Contents:").grid(
             row=0, column=0, sticky="w", padx=(0, 8)
         )
         random_modes = [
-            "Fast OS Cryptographic Bytes (os.urandom)",
-            "Pseudo-Random Bytes (Mersenne Twister)",
-            "Readable ASCII Alphanumeric Text",
-            "Structured Fake Data (JSON / CSV / Logs)",
-            "Sparse / Zero-Filled (Ultra-Fast Disk Stress)",
-            "Repeating Random Pattern (Max SSD Throughput)",
+            "Random bytes (secure, realistic data)",
+            "Random bytes (fast)",
+            "Readable text (letters and digits)",
+            "Fake structured data (JSON / CSV / XML)",
+            "Zero-filled (fastest disk stress)",
+            "Repeating pattern (max SSD speed)",
         ]
         ttk.Combobox(
             rand_row,
@@ -1012,10 +930,10 @@ class BulkRandomFileGeneratorApp:
             self.pattern_sub,
             textvariable=self.naming_pattern_var,
             values=[
-                "Prefix + Index (file_0001)",
-                "UUIDv4 (e.g. 550e8400-e29b...)",
-                "Random Alphanumeric String",
-                "Timestamp + Index",
+                "Prefix + index (file_0001)",
+                "Unique ID (UUIDv4)",
+                "Random name",
+                "Date + index",
             ],
             state="readonly",
             font=("Segoe UI", 11),
@@ -1036,7 +954,7 @@ class BulkRandomFileGeneratorApp:
         self.folder_sub = tk.Frame(self.tuning_frame, bg=self.colors["card"])
         ttk.Checkbutton(
             self.folder_sub,
-            text="Batch subfolders",
+            text="Split into subfolders",
             variable=self.subfolder_split_var,
         ).pack(side="left")
         ttk.Label(self.folder_sub, text="Max:").pack(side="left", padx=(8, 4))
@@ -1045,7 +963,7 @@ class BulkRandomFileGeneratorApp:
         ).pack(side="left", ipady=3)
 
         self.thread_sub = tk.Frame(self.tuning_frame, bg=self.colors["card"])
-        ttk.Label(self.thread_sub, text="Worker Threads:").pack(
+        ttk.Label(self.thread_sub, text="Parallel workers:").pack(
             side="left", padx=(0, 6)
         )
         self._create_entry(self.thread_sub, self.thread_count_var, width=5).pack(
@@ -1065,9 +983,7 @@ class BulkRandomFileGeneratorApp:
         c4 = self.card_exec.inner
         self._create_section_header(
             c4,
-            "04",
-            "Execution & Live Telemetry",
-            "REAL-TIME MONITOR",
+            "Start & progress",
             self.colors["emerald"],
             icon=self._section_icons["exec"],
         )
@@ -1077,10 +993,10 @@ class BulkRandomFileGeneratorApp:
 
         self.kpi_tiles = []
         kpis = [
-            ("FILES CREATED", self.stat_files_var, self.colors["fg"]),
-            ("DATA WRITTEN", self.stat_data_var, self.colors["cyan"]),
-            ("THROUGHPUT", self.stat_speed_var, self.colors["emerald"]),
-            ("ELAPSED TIME", self.stat_time_var, self.colors["purple"]),
+            ("Files created", self.stat_files_var, self.colors["fg"]),
+            ("Data written", self.stat_data_var, self.colors["cyan"]),
+            ("Speed", self.stat_speed_var, self.colors["emerald"]),
+            ("Elapsed", self.stat_time_var, self.colors["purple"]),
         ]
         for caption, var, val_color in kpis:
             tile = tk.Frame(
@@ -1140,7 +1056,7 @@ class BulkRandomFileGeneratorApp:
 
         self.start_btn = tk.Button(
             self.btn_grid,
-            text="▶  Start Bulk Generation",
+            text="▶ Generate files",
             command=self._start_generation,
             bg=self.colors["cyan"],
             fg="#050811",
@@ -1264,10 +1180,6 @@ class BulkRandomFileGeneratorApp:
         self.subtitle_lbl.configure(
             wraplength=max(260, (w // 2 - 40) if mode == "wide" else (w - 48))
         )
-        self.hero_banner_lbl.configure(
-            image=self._img_banner_wide if w >= 1040 else self._img_banner_compact
-        )
-
         if mode == self._layout_mode:
             return
         self._layout_mode = mode
@@ -1387,7 +1299,7 @@ class BulkRandomFileGeneratorApp:
             widget.destroy()
 
         if self.size_mode_var.get() == "fixed":
-            ttk.Label(self.size_inputs_frame, text="Target Size:").pack(
+            ttk.Label(self.size_inputs_frame, text="Size of each file:").pack(
                 side="left", padx=(0, 8)
             )
             self._create_entry(
@@ -1590,32 +1502,34 @@ class BulkRandomFileGeneratorApp:
         self, index: int, total: int, pattern: str, prefix: str, ext: str
     ) -> str:
         pad = max(4, len(str(total)))
-        if pattern.startswith("Prefix + Index"):
+        if pattern.startswith("Prefix + index"):
             base = f"{prefix}_{index:0{pad}d}"
-        elif pattern.startswith("UUIDv4"):
+        elif pattern.startswith("Unique ID"):
             base = str(uuid.uuid4())
-        elif pattern.startswith("Random Alphanumeric"):
+        elif pattern.startswith("Random name"):
             chars = string.ascii_letters + string.digits
             base = "".join(random.choices(chars, k=16))
-        else:
+        elif pattern.startswith("Date + index"):
             ts = int(time.time() * 1000)
             base = f"{prefix}_{ts}_{index:0{pad}d}"
+        else:
+            base = f"{prefix}_{index:0{pad}d}"
         return f"{base}{ext}"
 
     def _build_chunk_producer(self, mode: str):
         pool_size = 16 * 1024 * 1024  # 16 MB shared high-entropy ring buffer
 
-        if mode.startswith("Fast OS Cryptographic"):
+        if mode.startswith("Random bytes (secure"):
             return lambda n, ext: os.urandom(n)
 
-        elif mode.startswith("Pseudo-Random Bytes"):
+        elif mode.startswith("Random bytes (fast"):
             return lambda n, ext: random.randbytes(n)
 
-        elif mode.startswith("Readable ASCII"):
+        elif mode.startswith("Readable text"):
             table = self._ascii_trans_table
             return lambda n, ext: os.urandom(n).translate(table)
 
-        elif mode.startswith("Structured Fake Data"):
+        elif mode.startswith("Fake structured data"):
             pools = {}
             levels = ("INFO", "WARN", "DEBUG", "ERROR")
             services = ("auth-api", "worker-01", "db-shard", "cache-node", "gateway")
@@ -1665,7 +1579,7 @@ class BulkRandomFileGeneratorApp:
 
             return structured_chunk
 
-        elif mode.startswith("Sparse / Zero-Filled"):
+        elif mode.startswith("Zero-filled"):
             zero_mv = memoryview(bytearray(pool_size))
             return lambda n, ext: zero_mv[:n] if n <= pool_size else zero_mv
 
