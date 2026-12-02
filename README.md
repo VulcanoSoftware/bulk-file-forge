@@ -2,7 +2,7 @@
 
 [![Build & Release](https://github.com/VulcanoSoftware/bulk-file-forge/actions/workflows/release.yml/badge.svg)](https://github.com/VulcanoSoftware/bulk-file-forge/actions/workflows/release.yml)
 
-A fast, cross-platform desktop tool that generates thousands of random files in seconds — built for storage benchmarking, disk stress testing, and test fixtures. Pure Python (Tkinter GUI), zero third-party dependencies.
+A fast, cross-platform desktop tool that generates thousands of random files in seconds — built for storage benchmarking, disk stress testing, and test jobs. Pure Python (Tkinter GUI), zero third-party dependencies.
 
 ## 📦 Download
 
