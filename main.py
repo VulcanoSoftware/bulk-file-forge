@@ -103,26 +103,40 @@ def _png_photo_data(width: int, height: int, pixel_fn) -> str:
     )
     return base64.b64encode(png).decode("ascii")
 
-def _glass_face_data(w: int, h: int, top: str, bottom: str, edge: str, radius: int, glossy: bool) -> str:
+def _glass_face_data(w: int, h: int, top: str, bottom: str, edge: str, radius: int, glossy: bool, shadow: bool = False) -> str:
     """Renders a Windows 7 style glossy glass button face as base64 PNG data."""
     top_rgb = _hex_to_rgb(top)
     bot_rgb = _hex_to_rgb(bottom)
     edge_rgb = _hex_to_rgb(edge)
     white = (255, 255, 255)
+    shadow_rgb = (60, 92, 124)
     lit = _mix(top_rgb, white, 0.55 if glossy else 0.2)
-    r = float(max(2, min(radius, (w - 2) // 2, (h - 2) // 2)))
+    drop = 3 if shadow else 0
+    r = float(max(2, min(radius, (w - 2) // 2, (h - 2 - drop) // 2)))
+    bw = w / 2.0 - r
+    bh = (h - drop) / 2.0 - r
+
+    def rect_d(px, py, dy):
+        qx = abs(px) - bw
+        qy = abs(py - dy) - bh
+        ox = qx if qx > 0.0 else 0.0
+        oy = qy if qy > 0.0 else 0.0
+        return (ox * ox + oy * oy) ** 0.5 + min(max(qx, qy), 0.0) - r
 
     def pixel(x, y):
         px = x + 0.5 - w / 2.0
         py = y + 0.5 - h / 2.0
-        qx = abs(px) - (w / 2.0 - r)
-        qy = abs(py) - (h / 2.0 - r)
-        ox = qx if qx > 0.0 else 0.0
-        oy = qy if qy > 0.0 else 0.0
-        d = (ox * ox + oy * oy) ** 0.5 + min(max(qx, qy), 0.0) - r
-        if d >= 0.5:
+        d = rect_d(px, py, 0.0)
+        alpha = max(0.0, min(1.0, 0.5 - d))
+        if alpha <= 0.0:
+            if shadow:
+                ds = rect_d(px, py, 1.2)
+                if ds < 3.2:
+                    a = int(70 * max(0.0, 1.0 - max(0.0, ds) / 3.2))
+                    if a > 0:
+                        return (shadow_rgb[0], shadow_rgb[1], shadow_rgb[2], a)
             return (0, 0, 0, 0)
-        yn = (y + 0.5) / h
+        yn = (y + 0.5) / (h - drop)
         if glossy:
             if yn < 0.5:
                 col = _mix(lit, top_rgb, yn * 2.0)
@@ -134,11 +148,30 @@ def _glass_face_data(w: int, h: int, top: str, bottom: str, edge: str, radius: i
         rim_band = max(0.0, min(1.0, 0.5 - abs(d + 1.6)))
         col = _mix(col, edge_rgb, edge_band)
         col = _mix(col, white, rim_band * (0.55 if glossy else 0.35))
-        alpha = max(0.0, min(1.0, 0.5 - d))
         return (col[0], col[1], col[2], int(alpha * 255))
 
     return _png_photo_data(w, h, pixel)
 
+
+def _band_row_colors(h: int) -> list:
+    """Vertical gloss gradient rows for the Explorer style glass band."""
+    rows = []
+    for y in range(h):
+        yn = (y + 0.5) / h
+        if yn < 0.14:
+            col = _mix_hex("#f2f9fe", "#e0effb", yn / 0.14)
+        elif yn < 0.60:
+            col = _mix_hex("#e0effb", "#cfe5f7", (yn - 0.14) / 0.46)
+        else:
+            col = _mix_hex("#cfe5f7", "#bdd9f1", min(1.0, (yn - 0.60) / 0.10))
+        rows.append(col)
+    return rows
+
+
+def _corner_inset(dy: float, r: float) -> float:
+    if dy >= r:
+        return 0.0
+    return r - (r * r - (r - dy) * (r - dy)) ** 0.5
 
 
 def _render_icon_data(accent_hex: str, glyph, size: int = 28) -> str:
@@ -212,6 +245,7 @@ class RoundedCard(tk.Canvas):
         self.radius = radius
         self.pad_x = pad_x
         self.pad_y = pad_y
+        self._row_cache = {}
 
         self.inner = tk.Frame(self, bg=bg_card)
         self._win_id = self.create_window(
@@ -265,13 +299,42 @@ class RoundedCard(tk.Canvas):
             outline="",
             tags="card_bg",
         )
-        pts = self._round_rect_points(1, 1, w - 2, h - 2, r)
 
-        # Card body + border
+        rows = self._row_cache.get(h)
+        if rows is None:
+            shade = _mix_hex(self.bg_card, "#24425e", 0.5)
+            rows = []
+            for y in range(h):
+                col = self.bg_card
+                g = max(0.0, 1.0 - y / 10.0)
+                if g > 0:
+                    col = _mix_hex(col, "#ffffff", g * 0.5)
+                s = max(0.0, 1.0 - (h - 1 - y) / 14.0)
+                if s > 0:
+                    col = _mix_hex(col, shade, s * 0.12)
+                rows.append(col)
+            self._row_cache[h] = rows
+
+        # Glossy glass body, row by row so the gloss stays smooth
+        for y in range(1, h - 1):
+            inset = 1.0 + max(
+                _corner_inset(y + 0.5, r),
+                _corner_inset(h - 1 - y - 0.5, r),
+            )
+            x1 = inset
+            x2 = w - 1 - inset
+            if x2 <= x1:
+                continue
+            self.create_rectangle(
+                x1, y, x2, y + 1, fill=rows[y], outline="", tags="card_bg"
+            )
+
+        # Crisp glass border
+        pts = self._round_rect_points(1, 1, w - 2, h - 2, r)
         self.create_polygon(
             pts,
             smooth=True,
-            fill=self.bg_card,
+            fill="",
             outline=self.border_color,
             width=1.5,
             tags="card_bg",
@@ -520,7 +583,7 @@ class ForgeButton(tk.Canvas):
             radius = max(6, min(self._radius, w // 2, h // 2))
             face = tk.PhotoImage(
                 master=self,
-                data=_glass_face_data(w, h, top, bottom, edge, radius, glossy),
+                data=_glass_face_data(w, h, top, bottom, edge, radius, glossy, shadow=True),
             )
             if len(self._face_cache) > 40:
                 self._face_cache.clear()
@@ -634,6 +697,20 @@ class BulkRandomFileGeneratorApp:
         self._img_refs.append(self._app_icon)
         self.root.iconphoto(True, self._app_icon)
 
+        # Aero glass caption on Windows 10/11 (ignored elsewhere)
+        if sys.platform == "win32":
+            try:
+                import ctypes
+
+                hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+                for attr, rgb in ((35, 0x00F9ECD8), (34, 0x00D8B892)):
+                    value = ctypes.c_uint(rgb)
+                    ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                        hwnd, attr, ctypes.byref(value), ctypes.sizeof(value)
+                    )
+            except Exception:
+                pass
+
         self._setup_styles()
         self._init_variables()
         self._build_ui()
@@ -658,6 +735,15 @@ class BulkRandomFileGeneratorApp:
 
         style.configure("TFrame", background=self.colors["bg"])
         style.configure("Card.TFrame", background=self.colors["card"])
+        style.configure(
+            "Vertical.TScrollbar",
+            background=self.colors["card_alt"],
+            troughcolor=self.colors["bg"],
+            bordercolor=self.colors["border"],
+            arrowcolor=self.colors["fg_muted"],
+            lightcolor=self.colors["card"],
+            darkcolor=self.colors["border"],
+        )
 
         style.configure(
             "TLabel",
@@ -766,8 +852,8 @@ class BulkRandomFileGeneratorApp:
             var.trace_add("write", lambda *_: self._update_estimated_size())
 
     def _create_entry(self, parent, textvariable, width=14) -> tk.Entry:
-        """Creates a sleek recessed dark entry with cyan focus ring."""
-        return tk.Entry(
+        """Creates a recessed white entry with a blue Aero focus glow."""
+        entry = tk.Entry(
             parent,
             textvariable=textvariable,
             width=width,
@@ -780,6 +866,9 @@ class BulkRandomFileGeneratorApp:
             highlightcolor=self.colors["cyan"],
             font=("Segoe UI", 12),
         )
+        entry.bind("<FocusIn>", lambda e: entry.configure(highlightthickness=2))
+        entry.bind("<FocusOut>", lambda e: entry.configure(highlightthickness=1))
+        return entry
 
     def _create_section_header(self, parent, title: str, accent: str, icon=None):
         """Builds a clean section header with icon, title, and a small accent stripe."""
@@ -854,80 +943,61 @@ class BulkRandomFileGeneratorApp:
         )
 
         # =====================================================================
-        # HERO HEADER (With cyberpunk visual styling & quick presets)
+        # HERO GLASS BAND (Windows 7 Explorer style)
         # =====================================================================
-        self.hero_frame = tk.Frame(self.main_container, bg=self.colors["bg"])
-        self.hero_frame.pack(fill="x", pady=(0, 16))
-
-        self.hero_left = tk.Frame(self.hero_frame, bg=self.colors["bg"])
-
-        title_row = tk.Frame(self.hero_left, bg=self.colors["bg"])
-        title_row.pack(anchor="w")
-
-        hero_bolt = self._load_icon("hero_bolt.png")
-        if hero_bolt is not None:
-            tk.Label(title_row, image=hero_bolt, bg=self.colors["bg"]).pack(
-                side="left", padx=(0, 12)
-            )
-
-        tk.Label(
-            title_row,
-            text="Bulk File Forge",
+        self._band_h = 138
+        self.hero = tk.Canvas(
+            self.main_container,
             bg=self.colors["bg"],
-            fg=self.colors["fg"],
-            font=("Segoe UI", 28, "bold"),
-        ).pack(side="left")
-
-        self.subtitle_lbl = tk.Label(
-            self.hero_left,
-            text="Generate thousands of test files in seconds — pick a folder, set a size, press Start.",
-            bg=self.colors["bg"],
-            fg=self.colors["fg_muted"],
-            font=("Segoe UI", 11),
-            justify="left",
+            highlightthickness=0,
+            bd=0,
+            height=self._band_h,
         )
-        self.subtitle_lbl.pack(anchor="w", pady=(4, 0))
+        self.hero.pack(fill="x", pady=(0, 16))
 
-        # Quick Presets Bar
-        self.presets_bar = tk.Frame(self.hero_frame, bg=self.colors["bg"])
-        tk.Label(
-            self.presets_bar,
-            text="Quick presets:",
-            bg=self.colors["bg"],
-            fg=self.colors["fg_muted"],
-            font=("Segoe UI", 11, "bold"),
-        ).pack(side="left", padx=(0, 10))
+        self._hero_bolt = self._load_icon("hero_bolt.png")
+        if self._hero_bolt is None:
+            self._hero_bolt = tk.PhotoImage(
+                data=_render_icon_data(self.colors["cyan"], _glyph_bolt, size=32)
+            )
+            self._img_refs.append(self._hero_bolt)
+
         preset_specs = [
             (
-                "10 000 × 512 KB", "10000", "512", "KB",
+                "10 000 \u00d7 512 KB", "10000", "512", "KB",
                 self.colors["cyan"], "preset_bolt.png",
             ),
             (
-                "100 × 100 MB", "100", "100", "MB",
+                "100 \u00d7 100 MB", "100", "100", "MB",
                 self.colors["indigo"], "preset_box.png",
             ),
             (
-                "1 × 10 GB stress", "1", "10", "GB",
+                "1 \u00d7 10 GB stress", "1", "10", "GB",
                 self.colors["purple"], "preset_flame.png",
             ),
         ]
-        for idx, (label, cnt, sz, un, accent_c, icon_name) in enumerate(preset_specs):
-            btn = ForgeButton(
-                self.presets_bar,
-                label,
-                command=lambda c=cnt, s=sz, u=un: self._apply_preset(c, s, u),
-                icon=self._load_icon(icon_name),
-                bg_outer=self.colors["bg"],
-                face=("#fdfeff", "#d5e9f9"),
-                face_hover=("#ffffff", "#c3e0f7"),
-                text_color=accent_c,
-                edge=self.colors["border"],
-                font=("Segoe UI", 10, "bold"),
-                radius=9,
-                pad_x=12,
-                pad_y=7,
+        self._preset_btns = []
+        for label, cnt, sz, un, accent_c, icon_name in preset_specs:
+            self._preset_btns.append(
+                ForgeButton(
+                    self.hero,
+                    label,
+                    command=lambda c=cnt, s=sz, u=un: self._apply_preset(c, s, u),
+                    icon=self._load_icon(icon_name),
+                    bg_outer="#bdd9f1",
+                    face=("#fdfeff", "#d5e9f9"),
+                    face_hover=("#ffffff", "#c3e0f7"),
+                    text_color=accent_c,
+                    edge=self.colors["border"],
+                    font=("Segoe UI", 10, "bold"),
+                    radius=9,
+                    pad_x=12,
+                    pad_y=7,
+                )
             )
-            btn.pack(side="left", padx=(0 if idx == 0 else 6, 0))
+
+        self.hero.bind("<Configure>", lambda e: self._redraw_hero())
+        self._redraw_hero()
 
         # =====================================================================
         # RESPONSIVE CARDS CONTAINER
@@ -1382,6 +1452,57 @@ class BulkRandomFileGeneratorApp:
                 row=r, column=c, sticky="ew", padx=3, pady=3
             )
 
+    def _redraw_hero(self):
+        """Paints the glass band, hero text, and preset buttons."""
+        c = self.hero
+        w = c.winfo_width()
+        if w < 40:
+            return
+        band_h = self._band_h
+        body_h = band_h - 4
+        c.delete("all")
+        for y, col in enumerate(_band_row_colors(body_h)):
+            c.create_rectangle(0, y, w, y + 1, fill=col, outline="")
+        bgc = self.colors["bg"]
+        for i, t in enumerate((0.18, 0.08, 0.03)):
+            c.create_rectangle(
+                0, body_h + i, w, body_h + i + 1,
+                fill=_mix_hex(bgc, "#33608c", t), outline=""
+            )
+        c.create_rectangle(0, 0, w - 1, body_h - 1, outline="#8fb4d6", width=1)
+        c.create_line(1, 1, w - 2, 1, fill="#ffffff")
+
+        tx = 68 if self._hero_bolt is not None else 24
+        if self._hero_bolt is not None:
+            c.create_image(26, 34, image=self._hero_bolt, anchor="w")
+        c.create_text(
+            tx, 36,
+            text="Bulk File Forge",
+            anchor="w",
+            fill=self.colors["fg"],
+            font=("Segoe UI", 26, "bold"),
+        )
+        self._subtitle_id = c.create_text(
+            tx, 76,
+            text="Generate thousands of test files in seconds \u2014 pick a folder, set a size, press Start.",
+            anchor="w",
+            fill=self.colors["fg_muted"],
+            font=("Segoe UI", 11),
+            width=max(260, w - 60),
+        )
+        c.create_text(
+            tx, 112,
+            text="Quick presets:",
+            anchor="w",
+            fill=self.colors["fg_muted"],
+            font=("Segoe UI", 10, "bold"),
+        )
+        label_w = tkfont.Font(font=("Segoe UI", 10, "bold")).measure("Quick presets:")
+        x = tx + label_w + 14
+        for btn in self._preset_btns:
+            c.create_window((x, 112), window=btn, anchor="w")
+            x += btn._req_w + 8
+
     def _on_viewport_resize(self, event):
         """
         True multi-breakpoint responsive layout engine:
@@ -1403,22 +1524,10 @@ class BulkRandomFileGeneratorApp:
             card_w = w - 40
 
         self._reflow_extension_pills(card_w)
-        self.subtitle_lbl.configure(
-            wraplength=max(260, (w // 2 - 40) if mode == "wide" else (w - 48))
-        )
+        self.hero.itemconfigure(self._subtitle_id, width=max(260, w - 60))
         if mode == self._layout_mode:
             return
         self._layout_mode = mode
-
-        # 1. Hero Header Reflow
-        self.hero_left.pack_forget()
-        self.presets_bar.pack_forget()
-        if mode == "wide":
-            self.hero_left.pack(side="left", fill="x", expand=True)
-            self.presets_bar.pack(side="right", anchor="s")
-        else:
-            self.hero_left.pack(fill="x", anchor="w")
-            self.presets_bar.pack(fill="x", anchor="w", pady=(12, 0))
 
         # 2. Main Cards Grid Reflow
         for card in (self.card_dest, self.card_types, self.card_rand, self.card_exec):
