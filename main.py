@@ -13,6 +13,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
+from tkinter import font as tkfont
 
 
 def _hex_to_rgb(color: str) -> tuple:
@@ -356,6 +357,149 @@ class ThroughputSparkline(tk.Canvas):
             self.create_line(pts, fill=self.line_color, width=2, smooth=True)
 
 
+class ForgeButton(tk.Canvas):
+    """Rounded button with a PNG icon, hover state, and a dimmed disabled state."""
+
+    def __init__(
+        self,
+        parent,
+        text: str,
+        command=None,
+        icon=None,
+        icon_disabled=None,
+        bg_outer: str = "#000000",
+        fill: str = "#1e293b",
+        fill_hover: str = "#2a3a55",
+        fill_disabled: str = None,
+        fg: str = "#ffffff",
+        fg_disabled: str = None,
+        outline: str = None,
+        outline_disabled: str = None,
+        font=("Segoe UI", 12, "bold"),
+        radius: int = 10,
+        pad_x: int = 16,
+        pad_y: int = 9,
+        icon_gap: int = 8,
+    ):
+        self._font_obj = tkfont.Font(font=font)
+        text_w = self._font_obj.measure(text)
+        icon_w = icon.width() if icon is not None else 0
+        icon_h = icon.height() if icon is not None else 0
+        req_w = pad_x * 2 + text_w + (icon_gap + icon_w if icon is not None else 0)
+        req_h = pad_y * 2 + max(self._font_obj.metrics("linespace"), icon_h)
+
+        super().__init__(
+            parent,
+            width=req_w,
+            height=req_h,
+            bg=bg_outer,
+            highlightthickness=0,
+            bd=0,
+        )
+        self._command = command
+        self._text = text
+        self._icon = icon
+        self._icon_disabled = icon_disabled if icon_disabled is not None else icon
+        self._fill = fill
+        self._fill_hover = fill_hover
+        self._fill_disabled = fill_disabled if fill_disabled is not None else fill
+        self._fg = fg
+        self._fg_disabled = fg_disabled if fg_disabled is not None else fg
+        self._outline = outline
+        self._outline_disabled = (
+            outline_disabled if outline_disabled is not None else outline
+        )
+        self._font = font
+        self._radius = radius
+        self._icon_gap = icon_gap
+        self._req_w = req_w
+        self._req_h = req_h
+        self._hover = False
+        self._enabled = True
+
+        self.bind("<Button-1>", self._on_click)
+        self.bind("<Enter>", lambda e: self._set_hover(True))
+        self.bind("<Leave>", lambda e: self._set_hover(False))
+        self.bind("<Configure>", lambda e: self._draw())
+        self._draw()
+
+    def _set_hover(self, hover: bool):
+        if self._enabled and hover != self._hover:
+            self._hover = hover
+            self._draw()
+
+    def _on_click(self, _event=None):
+        if self._enabled and self._command is not None:
+            self._command()
+
+    def set_enabled(self, enabled: bool):
+        """Toggles between the vivid active look and the dimmed disabled look."""
+        if self._enabled != enabled:
+            self._enabled = enabled
+            self.configure(cursor="hand2" if enabled else "arrow")
+            self._draw()
+
+    def _round_rect_points(self, x1, y1, x2, y2, r):
+        return [
+            x1 + r, y1,
+            x2 - r, y1,
+            x2, y1,
+            x2, y1 + r,
+            x2, y2 - r,
+            x2, y2,
+            x2 - r, y2,
+            x1 + r, y2,
+            x1, y2,
+            x1, y2 - r,
+            x1, y1 + r,
+            x1, y1,
+        ]
+
+    def _draw(self):
+        self.delete("all")
+        w = max(self._req_w, self.winfo_width())
+        h = max(self._req_h, self.winfo_height())
+        r = max(4, min(self._radius, w // 2 - 1, h // 2 - 1))
+
+        if self._enabled:
+            body = self._fill_hover if self._hover else self._fill
+            fg = self._fg
+            outline = self._outline
+            icon = self._icon
+        else:
+            body = self._fill_disabled
+            fg = self._fg_disabled
+            outline = self._outline_disabled
+            icon = self._icon_disabled
+
+        pts = self._round_rect_points(1, 1, w - 2, h - 2, r)
+        self.create_polygon(
+            pts,
+            smooth=True,
+            fill=body,
+            outline=outline if outline else "",
+            width=1.2,
+        )
+
+        content_w = self._font_obj.measure(self._text)
+        if icon is not None:
+            content_w += icon.width() + self._icon_gap
+
+        x = max(6, (w - content_w) / 2)
+        cy = h / 2
+        if icon is not None:
+            self.create_image(x, cy, image=icon, anchor="w")
+            x += icon.width() + self._icon_gap
+        self.create_text(
+            x,
+            cy,
+            text=self._text,
+            anchor="w",
+            fill=fg,
+            font=self._font,
+        )
+
+
 class BulkRandomFileGeneratorApp:
     """
     Ultra-fast, fully responsive, luxurious obsidian-neon Tkinter GUI for generating
@@ -401,22 +545,30 @@ class BulkRandomFileGeneratorApp:
             "spark_fill": "#0a2638",     # Translucent Cyan Chart Fill
         }
 
-        # Procedurally generated interface imagery (zero external assets)
+        # Interface iconography: PNG assets with a procedural fallback
+        self._assets_dir = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "assets"
+        )
+
         self._img_refs = []
         self._section_icons = {}
-        for key, accent, glyph in (
-            ("dest", self.colors["cyan"], _glyph_folder),
-            ("types", self.colors["indigo"], _glyph_file),
-            ("rand", self.colors["purple"], _glyph_bolt),
-            ("exec", self.colors["emerald"], _glyph_chart),
+        for key, accent, glyph, asset in (
+            ("dest", self.colors["cyan"], _glyph_folder, "section_folder.png"),
+            ("types", self.colors["indigo"], _glyph_file, "section_file.png"),
+            ("rand", self.colors["purple"], _glyph_bolt, "section_bolt.png"),
+            ("exec", self.colors["emerald"], _glyph_chart, "section_chart.png"),
         ):
-            img = tk.PhotoImage(data=_render_icon_data(accent, glyph))
+            img = self._load_icon(asset)
+            if img is None:
+                img = tk.PhotoImage(data=_render_icon_data(accent, glyph))
+                self._img_refs.append(img)
             self._section_icons[key] = img
-            self._img_refs.append(img)
 
-        self._app_icon = tk.PhotoImage(
-            data=_render_icon_data(self.colors["cyan"], _glyph_bolt, size=64)
-        )
+        self._app_icon = self._load_icon("app_icon.png")
+        if self._app_icon is None:
+            self._app_icon = tk.PhotoImage(
+                data=_render_icon_data(self.colors["cyan"], _glyph_bolt, size=64)
+            )
         self._img_refs.append(self._app_icon)
         self.root.iconphoto(True, self._app_icon)
 
@@ -424,6 +576,16 @@ class BulkRandomFileGeneratorApp:
         self._init_variables()
         self._build_ui()
         self._update_estimated_size()
+
+    def _load_icon(self, name: str):
+        """Loads a PNG icon from the assets folder; returns None when unavailable."""
+        path = os.path.join(self._assets_dir, name)
+        try:
+            img = tk.PhotoImage(file=path)
+        except tk.TclError:
+            return None
+        self._img_refs.append(img)
+        return img
 
     def _setup_styles(self):
         """Configures modern dark ttk widget styling."""
@@ -541,21 +703,6 @@ class BulkRandomFileGeneratorApp:
         ):
             var.trace_add("write", lambda *_: self._update_estimated_size())
 
-    def _bind_hover(self, widget: tk.Widget, normal_bg: str, hover_bg: str):
-        """Adds smooth hover transitions to interactive buttons."""
-        widget.bind(
-            "<Enter>",
-            lambda e: widget.config(background=hover_bg)
-            if str(widget["state"]) != "disabled"
-            else None,
-        )
-        widget.bind(
-            "<Leave>",
-            lambda e: widget.config(background=normal_bg)
-            if str(widget["state"]) != "disabled"
-            else None,
-        )
-
     def _create_entry(self, parent, textvariable, width=14) -> tk.Entry:
         """Creates a sleek recessed dark entry with cyan focus ring."""
         return tk.Entry(
@@ -655,9 +802,15 @@ class BulkRandomFileGeneratorApp:
         title_row = tk.Frame(self.hero_left, bg=self.colors["bg"])
         title_row.pack(anchor="w")
 
+        hero_bolt = self._load_icon("hero_bolt.png")
+        if hero_bolt is not None:
+            tk.Label(title_row, image=hero_bolt, bg=self.colors["bg"]).pack(
+                side="left", padx=(0, 12)
+            )
+
         tk.Label(
             title_row,
-            text="⚡ Bulk File Forge",
+            text="Bulk File Forge",
             bg=self.colors["bg"],
             fg=self.colors["fg"],
             font=("Segoe UI", 28, "bold"),
@@ -683,29 +836,36 @@ class BulkRandomFileGeneratorApp:
             font=("Segoe UI", 11, "bold"),
         ).pack(side="left", padx=(0, 10))
         preset_specs = [
-            ("10 000 × 512 KB", "10000", "512", "KB", self.colors["cyan"]),
-            ("100 × 100 MB", "100", "100", "MB", self.colors["indigo"]),
-            ("1 × 10 GB stress", "1", "10", "GB", self.colors["purple"]),
+            (
+                "10 000 × 512 KB", "10000", "512", "KB",
+                self.colors["cyan"], "preset_bolt.png",
+            ),
+            (
+                "100 × 100 MB", "100", "100", "MB",
+                self.colors["indigo"], "preset_box.png",
+            ),
+            (
+                "1 × 10 GB stress", "1", "10", "GB",
+                self.colors["purple"], "preset_flame.png",
+            ),
         ]
-        for idx, (label, cnt, sz, un, accent_c) in enumerate(preset_specs):
-            btn = tk.Button(
+        for idx, (label, cnt, sz, un, accent_c, icon_name) in enumerate(preset_specs):
+            btn = ForgeButton(
                 self.presets_bar,
-                text=label,
+                label,
                 command=lambda c=cnt, s=sz, u=un: self._apply_preset(c, s, u),
-                bg=self.colors["card"],
+                icon=self._load_icon(icon_name),
+                bg_outer=self.colors["bg"],
+                fill=self.colors["card"],
+                fill_hover=self.colors["card_alt"],
                 fg=accent_c,
-                activebackground=self.colors["card_alt"],
-                activeforeground="#ffffff",
-                relief="flat",
-                highlightthickness=1,
-                highlightbackground=self.colors["border"],
-                padx=12,
-                pady=8,
-                cursor="hand2",
+                outline=self.colors["border"],
                 font=("Segoe UI", 10, "bold"),
+                radius=9,
+                pad_x=12,
+                pad_y=7,
             )
             btn.pack(side="left", padx=(0 if idx == 0 else 6, 0))
-            self._bind_hover(btn, self.colors["card"], self.colors["card_alt"])
 
         # =====================================================================
         # RESPONSIVE CARDS CONTAINER
@@ -741,22 +901,22 @@ class BulkRandomFileGeneratorApp:
         dir_entry = self._create_entry(dir_row, self.output_dir_var)
         dir_entry.grid(row=0, column=1, sticky="ew", ipady=5, padx=(0, 8))
 
-        browse_btn = tk.Button(
+        browse_btn = ForgeButton(
             dir_row,
-            text="📂 Browse",
+            "Browse",
             command=self._browse_folder,
-            bg=self.colors["card_alt"],
+            icon=self._load_icon("btn_browse.png"),
+            bg_outer=self.colors["card"],
+            fill=self.colors["card_alt"],
+            fill_hover=self.colors["border"],
             fg=self.colors["cyan"],
-            activebackground=self.colors["cyan"],
-            activeforeground="#050811",
-            relief="flat",
-            padx=14,
-            pady=6,
-            cursor="hand2",
+            outline=self.colors["border"],
             font=("Segoe UI", 11, "bold"),
+            radius=8,
+            pad_x=12,
+            pad_y=7,
         )
         browse_btn.grid(row=0, column=2, sticky="e")
-        self._bind_hover(browse_btn, self.colors["card_alt"], self.colors["border"])
 
         self.count_mode_frame = tk.Frame(c1, bg=self.colors["card"])
         self.count_mode_frame.pack(fill="x", pady=(0, 12))
@@ -993,12 +1153,12 @@ class BulkRandomFileGeneratorApp:
 
         self.kpi_tiles = []
         kpis = [
-            ("Files created", self.stat_files_var, self.colors["fg"]),
-            ("Data written", self.stat_data_var, self.colors["cyan"]),
-            ("Speed", self.stat_speed_var, self.colors["emerald"]),
-            ("Elapsed", self.stat_time_var, self.colors["purple"]),
+            ("Files created", self.stat_files_var, self.colors["fg"], "kpi_files.png"),
+            ("Data written", self.stat_data_var, self.colors["cyan"], "kpi_data.png"),
+            ("Speed", self.stat_speed_var, self.colors["emerald"], "kpi_speed.png"),
+            ("Elapsed", self.stat_time_var, self.colors["purple"], "kpi_time.png"),
         ]
-        for caption, var, val_color in kpis:
+        for caption, var, val_color, icon_name in kpis:
             tile = tk.Frame(
                 self.kpi_grid,
                 bg=self.colors["card_alt"],
@@ -1007,13 +1167,20 @@ class BulkRandomFileGeneratorApp:
                 padx=12,
                 pady=10,
             )
+            cap_row = tk.Frame(tile, bg=self.colors["card_alt"])
+            cap_row.pack(anchor="w")
+            cap_icon = self._load_icon(icon_name)
+            if cap_icon is not None:
+                tk.Label(cap_row, image=cap_icon, bg=self.colors["card_alt"]).pack(
+                    side="left", padx=(0, 6)
+                )
             tk.Label(
-                tile,
+                cap_row,
                 text=caption,
                 bg=self.colors["card_alt"],
                 fg=self.colors["fg_muted"],
                 font=("Segoe UI", 9, "bold"),
-            ).pack(anchor="w")
+            ).pack(side="left")
             tk.Label(
                 tile,
                 textvariable=var,
@@ -1054,56 +1221,59 @@ class BulkRandomFileGeneratorApp:
         self.btn_grid = tk.Frame(c4, bg=self.colors["card"])
         self.btn_grid.pack(fill="x")
 
-        self.start_btn = tk.Button(
+        self.start_btn = ForgeButton(
             self.btn_grid,
-            text="▶ Generate files",
+            "Generate files",
             command=self._start_generation,
-            bg=self.colors["cyan"],
+            icon=self._load_icon("btn_play.png"),
+            icon_disabled=self._load_icon("btn_play_disabled.png"),
+            bg_outer=self.colors["card"],
+            fill=self.colors["cyan"],
+            fill_hover=self.colors["cyan_hover"],
+            fill_disabled=self.colors["card_alt"],
             fg="#050811",
-            activebackground=self.colors["cyan_hover"],
-            activeforeground="#050811",
-            relief="flat",
-            padx=20,
-            pady=12,
-            cursor="hand2",
+            fg_disabled=self.colors["fg_muted"],
+            outline=self.colors["cyan"],
+            outline_disabled=self.colors["border"],
             font=("Segoe UI", 12, "bold"),
+            pad_x=18,
+            pad_y=10,
         )
-        self._bind_hover(self.start_btn, self.colors["cyan"], self.colors["cyan_hover"])
 
-        self.stop_btn = tk.Button(
+        self.stop_btn = ForgeButton(
             self.btn_grid,
-            text="■  Stop",
+            "Stop",
             command=self._stop_generation,
-            bg=self.colors["danger"],
+            icon=self._load_icon("btn_stop.png"),
+            icon_disabled=self._load_icon("btn_stop_disabled.png"),
+            bg_outer=self.colors["card"],
+            fill=self.colors["danger"],
+            fill_hover=self.colors["danger_hover"],
+            fill_disabled=self.colors["card_alt"],
             fg="#ffffff",
-            activebackground=self.colors["danger_hover"],
-            activeforeground="#ffffff",
-            relief="flat",
-            padx=16,
-            pady=12,
-            cursor="hand2",
-            state="disabled",
+            fg_disabled=self.colors["fg_muted"],
+            outline=self.colors["danger"],
+            outline_disabled=self.colors["border"],
             font=("Segoe UI", 12, "bold"),
+            pad_x=16,
+            pad_y=10,
         )
-        self._bind_hover(self.stop_btn, self.colors["danger"], self.colors["danger_hover"])
+        self.stop_btn.set_enabled(False)
 
-        self.open_dir_btn = tk.Button(
+        self.open_dir_btn = ForgeButton(
             self.btn_grid,
-            text="📂  Open Folder",
+            "Open Folder",
             command=self._open_output_folder,
-            bg=self.colors["card_alt"],
+            icon=self._load_icon("btn_folder.png"),
+            bg_outer=self.colors["card"],
+            fill=self.colors["card_alt"],
+            fill_hover=self.colors["border"],
             fg=self.colors["fg"],
-            activebackground=self.colors["indigo"],
-            activeforeground="#ffffff",
-            relief="flat",
-            highlightthickness=1,
-            highlightbackground=self.colors["border"],
-            padx=16,
-            pady=12,
-            cursor="hand2",
+            outline=self.colors["border"],
             font=("Segoe UI", 11, "bold"),
+            pad_x=14,
+            pad_y=9,
         )
-        self._bind_hover(self.open_dir_btn, self.colors["card_alt"], self.colors["border"])
 
         # Responsive Resize Hooks
         self.canvas.bind("<Configure>", self._on_viewport_resize)
@@ -1476,8 +1646,8 @@ class BulkRandomFileGeneratorApp:
 
         self.is_running = True
         self.stop_event.clear()
-        self.start_btn.config(state="disabled")
-        self.stop_btn.config(state="normal")
+        self.start_btn.set_enabled(False)
+        self.stop_btn.set_enabled(True)
         self.sparkline.reset()
         self.progress_bar.set_progress(0, config["count"])
         self.stat_files_var.set(f"0 / {config['count']:,}")
@@ -1496,7 +1666,7 @@ class BulkRandomFileGeneratorApp:
         if self.is_running:
             self.stop_event.set()
             self.status_text_var.set("Stopping... finishing active writes...")
-            self.stop_btn.config(state="disabled")
+            self.stop_btn.set_enabled(False)
 
     def _generate_filename(
         self, index: int, total: int, pattern: str, prefix: str, ext: str
@@ -1758,8 +1928,8 @@ class BulkRandomFileGeneratorApp:
         error_msg: str | None,
     ):
         self.is_running = False
-        self.start_btn.config(state="normal")
-        self.stop_btn.config(state="disabled")
+        self.start_btn.set_enabled(True)
+        self.stop_btn.set_enabled(False)
         self.progress_bar.set_progress(files_created, total_files)
 
         mb_written = bytes_written / (1024 ** 2)
