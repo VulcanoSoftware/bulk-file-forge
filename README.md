@@ -1,4 +1,4 @@
-# ⚡ Bulk File Forge
+# ⚡ Bulk File Forge 
 
 [![Build & Release](https://github.com/VulcanoSoftware/bulk-file-forge/actions/workflows/release.yml/badge.svg)](https://github.com/VulcanoSoftware/bulk-file-forge/actions/workflows/release.yml)
 
