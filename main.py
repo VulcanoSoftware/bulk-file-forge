@@ -24,6 +24,12 @@ def _mix(c1: tuple, c2: tuple, t: float) -> tuple:
     return tuple(int(round(a + (b - a) * t)) for a, b in zip(c1, c2))
 
 
+def _mix_hex(c1: str, c2: str, t: float) -> str:
+    a = _hex_to_rgb(c1)
+    b = _hex_to_rgb(c2)
+    return "#%02x%02x%02x" % tuple(int(round(x + (y - x) * t)) for x, y in zip(a, b))
+
+
 def _point_in_poly(px: float, py: float, pts: tuple) -> bool:
     inside = False
     j = len(pts) - 2
@@ -299,7 +305,7 @@ class NeonProgressBar(tk.Canvas):
             w // 2,
             h // 2,
             text=f"{pct:5.1f}%",
-            fill="#ffffff",
+            fill="#173f66",
             font=("Segoe UI", 11, "bold"),
         )
 
@@ -339,7 +345,7 @@ class ThroughputSparkline(tk.Canvas):
             return
 
         # Subtle grid line
-        self.create_line(0, h // 2, w, h // 2, fill="#1e293b", dash=(3, 3))
+        self.create_line(0, h // 2, w, h // 2, fill="#b9d4e8", dash=(3, 3))
 
         peak = max(max(self.samples), 10.0)
         n = len(self.samples)
@@ -358,7 +364,7 @@ class ThroughputSparkline(tk.Canvas):
 
 
 class ForgeButton(tk.Canvas):
-    """Rounded button with a PNG icon, hover state, and a dimmed disabled state."""
+    """Glossy Aero-style glass button with a PNG icon, hover state, and a dimmed disabled state."""
 
     def __init__(
         self,
@@ -367,16 +373,16 @@ class ForgeButton(tk.Canvas):
         command=None,
         icon=None,
         icon_disabled=None,
-        bg_outer: str = "#000000",
-        fill: str = "#1e293b",
-        fill_hover: str = "#2a3a55",
-        fill_disabled: str = None,
-        fg: str = "#ffffff",
-        fg_disabled: str = None,
-        outline: str = None,
-        outline_disabled: str = None,
+        bg_outer: str = "#ffffff",
+        face=("#eaf5fd", "#c9e2f6"),
+        face_hover=None,
+        face_disabled=("#e6eef5", "#d2dfea"),
+        text_color: str = "#123c63",
+        text_color_disabled: str = "#7e93a5",
+        edge: str = "#8fb8d9",
+        edge_disabled: str = "#b9c9d6",
         font=("Segoe UI", 12, "bold"),
-        radius: int = 10,
+        radius: int = 12,
         pad_x: int = 16,
         pad_y: int = 9,
         icon_gap: int = 8,
@@ -400,15 +406,13 @@ class ForgeButton(tk.Canvas):
         self._text = text
         self._icon = icon
         self._icon_disabled = icon_disabled if icon_disabled is not None else icon
-        self._fill = fill
-        self._fill_hover = fill_hover
-        self._fill_disabled = fill_disabled if fill_disabled is not None else fill
-        self._fg = fg
-        self._fg_disabled = fg_disabled if fg_disabled is not None else fg
-        self._outline = outline
-        self._outline_disabled = (
-            outline_disabled if outline_disabled is not None else outline
-        )
+        self._face = face
+        self._face_hover = face_hover if face_hover is not None else face
+        self._face_disabled = face_disabled
+        self._text_color = text_color
+        self._text_color_disabled = text_color_disabled
+        self._edge = edge
+        self._edge_disabled = edge_disabled
         self._font = font
         self._radius = radius
         self._icon_gap = icon_gap
@@ -433,7 +437,7 @@ class ForgeButton(tk.Canvas):
             self._command()
 
     def set_enabled(self, enabled: bool):
-        """Toggles between the vivid active look and the dimmed disabled look."""
+        """Toggles between the glossy active look and the flat disabled look."""
         if self._enabled != enabled:
             self._enabled = enabled
             self.configure(cursor="hand2" if enabled else "arrow")
@@ -455,31 +459,101 @@ class ForgeButton(tk.Canvas):
             x1, y1,
         ]
 
+    def _band_points(self, x1, y1, x2, y2, r, round_top=False, round_bottom=False):
+        rr = min(r, (y2 - y1) - 1, (x2 - x1) / 2 - 1)
+        if rr < 2:
+            return [x1, y1, x2, y1, x2, y2, x1, y2]
+        top_in = rr if round_top else 0
+        bottom_in = rr if round_bottom else 0
+        return [
+            x1 + top_in, y1,
+            x2 - top_in, y1,
+            x2, y1 + top_in,
+            x2, y2 - bottom_in,
+            x2 - bottom_in, y2,
+            x1 + bottom_in, y2,
+            x1, y2 - bottom_in,
+            x1, y1 + top_in,
+        ]
+
+    def _gradient_color(self, y, h, top, bottom, glossy):
+        lit_top = _mix_hex(top, "#ffffff", 0.35 if glossy else 0.12)
+        half = (h - 2) / 2.0
+        if y <= 1 + half:
+            t = (y - 1) / max(1.0, half)
+            return _mix_hex(lit_top, top, t)
+        t = (y - 1 - half) / max(1.0, h - 2 - half)
+        return _mix_hex(top, bottom, t)
+
+    def _paint_glass(self, w, h, r, top, bottom, edge, glossy):
+        half = (h - 2) / 2.0
+        cap = min(r, half)
+
+        top_cap_color = self._gradient_color(1 + cap, h, top, bottom, glossy)
+        self.create_polygon(
+            self._band_points(1, 1, w - 1, 1 + cap + 1, r, round_top=True),
+            smooth=True,
+            fill=top_cap_color,
+            outline="",
+        )
+
+        bottom_cap_color = self._gradient_color(h - 1 - cap, h, top, bottom, glossy)
+        self.create_polygon(
+            self._band_points(1, h - 2 - cap, w - 1, h - 1, r, round_bottom=True),
+            smooth=True,
+            fill=bottom_cap_color,
+            outline="",
+        )
+
+        y_start = 1 + cap
+        y_end = h - 1 - cap
+        if y_end > y_start:
+            bands = 10
+            for i in range(bands):
+                y1 = y_start + (y_end - y_start) * i / bands
+                y2 = y_start + (y_end - y_start) * (i + 1) / bands + 1
+                color = self._gradient_color((y1 + y2) / 2, h, top, bottom, glossy)
+                self.create_rectangle(1, y1, w - 1, y2, fill=color, outline="")
+
+        if glossy and h >= 20:
+            seam = 1 + half
+            self.create_line(2, seam, w - 2, seam, fill=_mix_hex(top, "#ffffff", 0.65))
+
+        self.create_polygon(
+            self._round_rect_points(2, 2, w - 3, h - 3, max(4, r - 2)),
+            smooth=True,
+            fill="",
+            outline=_mix_hex(top, "#ffffff", 0.55) if glossy else top,
+            width=1,
+        )
+        self.create_polygon(
+            self._round_rect_points(1, 1, w - 2, h - 2, r),
+            smooth=True,
+            fill="",
+            outline=edge,
+            width=1,
+        )
+
     def _draw(self):
         self.delete("all")
         w = max(self._req_w, self.winfo_width())
         h = max(self._req_h, self.winfo_height())
-        r = max(4, min(self._radius, w // 2 - 1, h // 2 - 1))
+        r = max(6, min(self._radius, w // 2 - 1, h // 2 - 1))
 
         if self._enabled:
-            body = self._fill_hover if self._hover else self._fill
-            fg = self._fg
-            outline = self._outline
+            top, bottom = self._face_hover if self._hover else self._face
+            fg = self._text_color
+            edge = self._edge
             icon = self._icon
+            glossy = True
         else:
-            body = self._fill_disabled
-            fg = self._fg_disabled
-            outline = self._outline_disabled
+            top, bottom = self._face_disabled
+            fg = self._text_color_disabled
+            edge = self._edge_disabled
             icon = self._icon_disabled
+            glossy = False
 
-        pts = self._round_rect_points(1, 1, w - 2, h - 2, r)
-        self.create_polygon(
-            pts,
-            smooth=True,
-            fill=body,
-            outline=outline if outline else "",
-            width=1.2,
-        )
+        self._paint_glass(w, h, r, top, bottom, edge, glossy)
 
         content_w = self._font_obj.measure(self._text)
         if icon is not None:
@@ -526,23 +600,25 @@ class BulkRandomFileGeneratorApp:
 
         # Luxurious Obsidian & Cyberpunk Neon Palette
         self.colors = {
-            "bg": "#050811",             # Deep Quantum Void
-            "card": "#0b1329",           # Rich Obsidian Slate
-            "card_alt": "#111c38",       # Elevated Tile Surface
-            "border": "#1e293b",         # Crisp Border Glow
-            "input_bg": "#04070e",       # Recessed Input Field
-            "fg": "#f8fafc",             # Pure Crisp White
-            "fg_muted": "#b6c2d6",       # Cool Silver Muted
-            "cyan": "#00f0ff",           # Electric Laser Cyan
-            "cyan_hover": "#33f3ff",
-            "indigo": "#6366f1",         # Neon Indigo Accent
-            "indigo_hover": "#818cf8",
-            "emerald": "#10b981",        # Emerald Glow
-            "purple": "#c084fc",         # Violet Accent
-            "amber": "#fbbf24",          # Warm Amber
-            "danger": "#f43f5e",         # Crimson Rose
-            "danger_hover": "#fb7185",
-            "spark_fill": "#0a2638",     # Translucent Cyan Chart Fill
+            "bg": "#cfe6f7",             # Aero sky desktop
+            "card": "#f4fafe",           # Frosted white glass
+            "card_alt": "#e2f0fb",       # Deeper glass tile
+            "border": "#a9cce6",         # Glass edge
+            "input_bg": "#ffffff",       # White recessed field
+            "fg": "#163a5f",             # Deep sea ink
+            "fg_muted": "#4d7396",       # Faded denim
+            "cyan": "#1e8fd5",           # Aero blue
+            "cyan_hover": "#3aa6e8",
+            "indigo": "#5b74c9",         # Periwinkle glass
+            "indigo_hover": "#7a90db",
+            "emerald": "#3aa757",        # Aero green
+            "emerald_hover": "#4dbd6e",
+            "emerald_glow": "#7fd99a",
+            "purple": "#8a6fd1",         # Soft violet
+            "amber": "#e8a13a",
+            "danger": "#d84a3a",         # Glossy alarm red
+            "danger_hover": "#e85f4f",
+            "spark_fill": "#cfe7f8",     # Translucent blue chart fill
         }
 
         # Interface iconography: PNG assets with a procedural fallback
@@ -856,10 +932,10 @@ class BulkRandomFileGeneratorApp:
                 command=lambda c=cnt, s=sz, u=un: self._apply_preset(c, s, u),
                 icon=self._load_icon(icon_name),
                 bg_outer=self.colors["bg"],
-                fill=self.colors["card"],
-                fill_hover=self.colors["card_alt"],
-                fg=accent_c,
-                outline=self.colors["border"],
+                face=("#fdfeff", "#d5e9f9"),
+                face_hover=("#ffffff", "#c3e0f7"),
+                text_color=accent_c,
+                edge=self.colors["border"],
                 font=("Segoe UI", 10, "bold"),
                 radius=9,
                 pad_x=12,
@@ -907,10 +983,10 @@ class BulkRandomFileGeneratorApp:
             command=self._browse_folder,
             icon=self._load_icon("btn_browse.png"),
             bg_outer=self.colors["card"],
-            fill=self.colors["card_alt"],
-            fill_hover=self.colors["border"],
-            fg=self.colors["cyan"],
-            outline=self.colors["border"],
+            face=("#fdfeff", "#d5e9f9"),
+            face_hover=("#ffffff", "#c3e0f7"),
+            text_color=self.colors["cyan"],
+            edge=self.colors["border"],
             font=("Segoe UI", 11, "bold"),
             radius=8,
             pad_x=12,
@@ -1202,9 +1278,9 @@ class BulkRandomFileGeneratorApp:
         self.progress_bar = NeonProgressBar(
             c4,
             bg_card=self.colors["card"],
-            trough=self.colors["input_bg"],
-            fill_primary=self.colors["indigo"],
-            fill_glow=self.colors["cyan"],
+            trough=self.colors["card_alt"],
+            fill_primary=self.colors["emerald"],
+            fill_glow=self.colors["emerald_glow"],
         )
         self.progress_bar.pack(fill="x", pady=(0, 8))
 
@@ -1228,13 +1304,10 @@ class BulkRandomFileGeneratorApp:
             icon=self._load_icon("btn_play.png"),
             icon_disabled=self._load_icon("btn_play_disabled.png"),
             bg_outer=self.colors["card"],
-            fill=self.colors["cyan"],
-            fill_hover=self.colors["cyan_hover"],
-            fill_disabled=self.colors["card_alt"],
-            fg="#050811",
-            fg_disabled=self.colors["fg_muted"],
-            outline=self.colors["cyan"],
-            outline_disabled=self.colors["border"],
+            face=("#8fe3a5", "#2f9e4d"),
+            face_hover=("#9cecb1", "#3bb05c"),
+            text_color="#ffffff",
+            edge="#1d7a38",
             font=("Segoe UI", 12, "bold"),
             pad_x=18,
             pad_y=10,
@@ -1247,13 +1320,10 @@ class BulkRandomFileGeneratorApp:
             icon=self._load_icon("btn_stop.png"),
             icon_disabled=self._load_icon("btn_stop_disabled.png"),
             bg_outer=self.colors["card"],
-            fill=self.colors["danger"],
-            fill_hover=self.colors["danger_hover"],
-            fill_disabled=self.colors["card_alt"],
-            fg="#ffffff",
-            fg_disabled=self.colors["fg_muted"],
-            outline=self.colors["danger"],
-            outline_disabled=self.colors["border"],
+            face=("#f0938a", "#cf4030"),
+            face_hover=("#f5a49b", "#e04c3a"),
+            text_color="#ffffff",
+            edge="#a52c1e",
             font=("Segoe UI", 12, "bold"),
             pad_x=16,
             pad_y=10,
@@ -1266,13 +1336,13 @@ class BulkRandomFileGeneratorApp:
             command=self._open_output_folder,
             icon=self._load_icon("btn_folder.png"),
             bg_outer=self.colors["card"],
-            fill=self.colors["card_alt"],
-            fill_hover=self.colors["border"],
-            fg=self.colors["fg"],
-            outline=self.colors["border"],
+            face=("#fdfeff", "#d3e6f7"),
+            face_hover=("#ffffff", "#c2ddf5"),
+            text_color=self.colors["fg"],
+            edge=self.colors["border"],
             font=("Segoe UI", 11, "bold"),
             pad_x=14,
-            pad_y=9,
+            pad_y=8,
         )
 
         # Responsive Resize Hooks
