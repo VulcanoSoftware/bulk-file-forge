@@ -1,1708 +1,1650 @@
+#!/usr/bin/env python3
+"""Bulk File Forge — pygame Frutiger Aero edition.
+
+A Windows 7 / Frutiger Aero style GUI (pygame) for bulk-generating test files.
+"""
+
+from __future__ import annotations
+
 import os
-import sys
-import time
-import uuid
 import random
 import string
-import threading
 import subprocess
-import base64
-import struct
-import zlib
+import sys
+import threading
+import time
+import uuid
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
-from tkinter import font as tkfont
 
+import pygame
 
-def _hex_to_rgb(color: str) -> tuple:
-    return tuple(int(color[i : i + 2], 16) for i in (1, 3, 5))
+# --------------------------------------------------------------------------- #
+# Constants                                                                    #
+# --------------------------------------------------------------------------- #
 
+APP_TITLE = "Bulk File Forge — file generator"
 
-def _mix(c1: tuple, c2: tuple, t: float) -> tuple:
-    return tuple(int(round(a + (b - a) * t)) for a, b in zip(c1, c2))
-
-
-def _mix_hex(c1: str, c2: str, t: float) -> str:
-    a = _hex_to_rgb(c1)
-    b = _hex_to_rgb(c2)
-    return "#%02x%02x%02x" % tuple(int(round(x + (y - x) * t)) for x, y in zip(a, b))
-
-
-def _point_in_poly(px: float, py: float, pts: tuple) -> bool:
-    inside = False
-    j = len(pts) - 2
-    for i in range(0, len(pts), 2):
-        xi, yi = pts[i], pts[i + 1]
-        xj, yj = pts[j], pts[j + 1]
-        if (yi > py) != (yj > py) and px < (xj - xi) * (py - yi) / (yj - yi) + xi:
-            inside = not inside
-        j = i
-    return inside
-
-
-_BOLT_POINTS = (
-    0.58, 0.04, 0.24, 0.56, 0.47, 0.56,
-    0.36, 0.96, 0.76, 0.40, 0.52, 0.40, 0.70, 0.04,
+RANDOM_MODES = (
+    "Random bytes (secure, realistic data)",
+    "Random bytes (fast)",
+    "Readable text (letters and digits)",
+    "Fake structured data (JSON / CSV / XML)",
+    "Zero-filled (fastest disk stress)",
+    "Repeating pattern (max SSD speed)",
 )
 
+NAMING_PATTERNS = (
+    "Prefix + index (file_0001)",
+    "Unique ID (UUIDv4)",
+    "Random name",
+    "Date + index",
+)
 
-def _glyph_bolt(x, y, s):
-    return _point_in_poly(x / s, y / s, _BOLT_POINTS)
+UNITS = ("B", "KB", "MB", "GB")
+
+PRESET_BUTTONS = (
+    ("10 000 × 512 KB", 10000, 512, "KB", "preset_bolt.png"),
+    ("100 × 100 MB", 100, 100, "MB", "preset_box.png"),
+    ("1 × 10 GB stress", 1, 10, "GB", "preset_flame.png"),
+)
+
+PRESET_EXTENSIONS = (
+    ".bin", ".txt", ".json", ".csv", ".log", ".dat", ".xml",
+)
+
+PAL = {
+    "bg_top": (183, 215, 239),
+    "bg_bottom": (227, 242, 252),
+    "card": (244, 250, 254),
+    "card_top": (250, 253, 255),
+    "card_bottom": (229, 241, 250),
+    "border": (169, 204, 230),
+    "edge_hi": (255, 255, 255),
+    "edge_lo": (138, 178, 208),
+    "fg": (30, 52, 74),
+    "fg_soft": (88, 112, 134),
+    "cyan": (30, 143, 213),
+    "cyan_dark": (18, 108, 168),
+    "emerald": (58, 167, 87),
+    "emerald_dark": (38, 124, 60),
+    "danger": (216, 74, 58),
+    "danger_dark": (168, 48, 36),
+    "input_bg": (255, 255, 255),
+    "input_border": (146, 177, 202),
+    "glass_top": (232, 245, 253),
+    "glass_bottom": (178, 209, 233),
+    "band_top": (214, 234, 248),
+    "band_bottom": (172, 203, 229),
+    "title_dark": (24, 44, 66),
+    "accent_stripe": (30, 143, 213),
+    "progress_track": (214, 229, 241),
+    "progress_fill_a": (126, 205, 74),
+    "progress_fill_b": (72, 158, 52),
+    "progress_fill_gloss": (255, 255, 255),
+    "shadow": (60, 90, 120),
+}
+
+SS = 2  # supersampling factor for anti-aliased glass surfaces
 
 
-def _glyph_folder(x, y, s):
-    u, v = x / s, y / s
-    tab = 0.14 <= u <= 0.46 and 0.20 <= v <= 0.34
-    body = 0.14 <= u <= 0.86 and 0.30 <= v <= 0.80
-    return tab or body
+def hexc(value) -> tuple:
+    if isinstance(value, (tuple, list)):
+        return tuple(value)
+    value = value.lstrip("#")
+    return tuple(int(value[i : i + 2], 16) for i in (0, 2, 4))
 
 
-def _glyph_file(x, y, s):
-    u, v = x / s, y / s
-    if not (0.24 <= u <= 0.76 and 0.12 <= v <= 0.88):
-        return False
-    return not (u > 0.60 and v < 0.26 and (u - 0.60) + (0.26 - v) > 0.14)
+def mix(a: tuple, b: tuple, t: float) -> tuple:
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
 
 
-def _glyph_chart(x, y, s):
-    u, v = x / s, y / s
-    if v > 0.86 or v < 0.10:
-        return False
-    if 0.16 <= u <= 0.30:
-        return v >= 0.54
-    if 0.43 <= u <= 0.57:
-        return v >= 0.34
-    if 0.70 <= u <= 0.84:
-        return v >= 0.16
-    return False
+def with_alpha(color: tuple, alpha: int) -> tuple:
+    return (color[0], color[1], color[2], alpha)
 
 
-def _png_photo_data(width: int, height: int, pixel_fn) -> str:
-    raw = bytearray()
-    for y in range(height):
-        raw.append(0)
-        for x in range(width):
-            raw.extend(pixel_fn(x, y))
+def corner_inset(y: int, h: int, radius: int) -> int:
+    """Horizontal inset for a rounded-corner row at offset y (0..h-1)."""
+    if y < 0 or y >= h or radius <= 0:
+        return 0
+    if y < radius:
+        dy = radius - y - 1
+        return radius - int((radius * radius - dy * dy) ** 0.5)
+    if y >= h - radius:
+        dy = y - (h - radius)
+        if dy >= radius:
+            return 0
+        return radius - int((radius * radius - dy * dy) ** 0.5)
+    return 0
 
-    def _chunk(tag: bytes, payload: bytes) -> bytes:
-        return (
-            struct.pack(">I", len(payload))
-            + tag
-            + payload
-            + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
-        )
 
-    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
-    png = (
-        b"\x89PNG\r\n\x1a\n"
-        + _chunk(b"IHDR", header)
-        + _chunk(b"IDAT", zlib.compress(bytes(raw), 9))
-        + _chunk(b"IEND", b"")
+def row_insets(y: int, h: int, radius: int) -> tuple:
+    inset = corner_inset(y, h, radius)
+    return inset, h - 1 - inset
+
+
+# --------------------------------------------------------------------------- #
+# Surface builders (per-pixel glass, supersampled)                             #
+# --------------------------------------------------------------------------- #
+
+def glass_face_surface(
+    w: int,
+    h: int,
+    top=(248, 252, 255),
+    bottom=(206, 228, 245),
+    edge=(150, 190, 220),
+    radius: int = 10,
+    glossy: bool = True,
+    shadow: int = 0,
+) -> pygame.Surface:
+    """Per-pixel Aero glass face with edge ring, gradient body, rim light and
+    an optional baked drop shadow. Rendered at SS then smoothscaled down."""
+    sw, sh = max(2, w * SS), max(2, h * SS)
+    body = pygame.Surface((sw, sh), pygame.SRCALPHA)
+    hr = radius * SS
+    shadow_px = shadow * SS
+    full_w = sw + shadow_px * 2
+    full_h = sh + shadow_px * 2 + (shadow_px // 2 if shadow else 0)
+    surf = pygame.Surface((full_w, full_h), pygame.SRCALPHA)
+
+    def inset_for(y: int, hh: int, rr: int) -> int:
+        return corner_inset(y, hh, rr)
+
+    shadow_color = with_alpha(PAL["shadow"], 60)
+    for y in range(full_h):
+        fade = 1.0 - min(1.0, abs(y - (shadow_px + sh / 2)) / max(1.0, sh))
+        alpha = int(60 * max(0.25, fade))
+        in_top, in_bot = row_insets(y - shadow_px, sh, hr)
+        left = shadow_px - in_top
+        right = shadow_px + in_bot
+        if right > left:
+            surf.fill(
+                (shadow_color[0], shadow_color[1], shadow_color[2], alpha),
+                (left, y, right - left, 1),
+            )
+
+    body_colors = (
+        (top[0], top[1], top[2]),
+        (mix(top, bottom, 0.45)),
+        (bottom[0], bottom[1], bottom[2]),
     )
-    return base64.b64encode(png).decode("ascii")
-
-def _glass_face_data(w: int, h: int, top: str, bottom: str, edge: str, radius: int, glossy: bool, shadow: bool = False) -> str:
-    """Renders a Windows 7 style glossy glass button face as base64 PNG data."""
-    top_rgb = _hex_to_rgb(top)
-    bot_rgb = _hex_to_rgb(bottom)
-    edge_rgb = _hex_to_rgb(edge)
-    white = (255, 255, 255)
-    shadow_rgb = (60, 92, 124)
-    lit = _mix(top_rgb, white, 0.55 if glossy else 0.2)
-    drop = 3 if shadow else 0
-    r = float(max(2, min(radius, (w - 2) // 2, (h - 2 - drop) // 2)))
-    bw = w / 2.0 - r
-    bh = (h - drop) / 2.0 - r
-
-    def rect_d(px, py, dy):
-        qx = abs(px) - bw
-        qy = abs(py - dy) - bh
-        ox = qx if qx > 0.0 else 0.0
-        oy = qy if qy > 0.0 else 0.0
-        return (ox * ox + oy * oy) ** 0.5 + min(max(qx, qy), 0.0) - r
-
-    def pixel(x, y):
-        px = x + 0.5 - w / 2.0
-        py = y + 0.5 - h / 2.0
-        d = rect_d(px, py, 0.0)
-        alpha = max(0.0, min(1.0, 0.5 - d))
-        if alpha <= 0.0:
-            if shadow:
-                ds = rect_d(px, py, 1.2)
-                if ds < 3.2:
-                    a = int(70 * max(0.0, 1.0 - max(0.0, ds) / 3.2))
-                    if a > 0:
-                        return (shadow_rgb[0], shadow_rgb[1], shadow_rgb[2], a)
-            return (0, 0, 0, 0)
-        yn = (y + 0.5) / (h - drop)
-        if glossy:
-            if yn < 0.5:
-                col = _mix(lit, top_rgb, yn * 2.0)
-            else:
-                col = _mix(top_rgb, bot_rgb, (yn - 0.5) * 2.0)
+    for y in range(sh):
+        t = y / max(1, sh - 1)
+        if t < 0.5:
+            c = mix(body_colors[0], body_colors[1], t / 0.5)
         else:
-            col = _mix(top_rgb, bot_rgb, yn)
-        edge_band = max(0.0, min(1.0, 0.5 - abs(d + 0.5)))
-        rim_band = max(0.0, min(1.0, 0.5 - abs(d + 1.6)))
-        col = _mix(col, edge_rgb, edge_band)
-        col = _mix(col, white, rim_band * (0.55 if glossy else 0.35))
-        return (col[0], col[1], col[2], int(alpha * 255))
+            c = mix(body_colors[1], body_colors[2], (t - 0.5) / 0.5)
+        in_top, in_bot = row_insets(y, sh, hr)
+        x0 = shadow_px + in_top
+        x1 = shadow_px + in_bot
+        if x1 > x0:
+            body.fill((*c, 255), (in_top, y, in_bot - in_top + 1, 1))
 
-    return _png_photo_data(w, h, pixel)
+    edge_c = with_alpha(edge, 235)
+    edge_hi = with_alpha(PAL["edge_hi"], 220)
+    for y in range(sh):
+        in_top, in_bot = row_insets(y, sh, hr)
+        for x in (in_top, in_bot - 1):
+            px_edge = edge_c
+            if y <= 1 or y >= sh - 2:
+                px_edge = edge_hi if y <= 1 else with_alpha(edge, 200)
+            body.set_at((x, y), px_edge)
+
+    if glossy and sh > 8:
+        gloss_h = int(sh * 0.45)
+        gloss = pygame.Surface((sw, gloss_h), pygame.SRCALPHA)
+        for y in range(gloss_h):
+            a = int(90 * (1.0 - y / max(1, gloss_h)))
+            in_top, in_bot = row_insets(y, gloss_h, min(hr, gloss_h // 2))
+            if in_bot > in_top:
+                gloss.fill((255, 255, 255, a), (in_top, y, in_bot - in_top, 1))
+        body.blit(gloss, (0, 1))
+
+    surf.blit(body, (shadow_px, shadow_px))
+    if SS > 1:
+        surf = pygame.transform.smoothscale(
+            surf, (max(1, full_w // SS), max(1, full_h // SS))
+        )
+    return surf
 
 
-def _band_row_colors(h: int) -> list:
-    """Vertical gloss gradient rows for the Explorer style glass band."""
-    rows = []
+def card_face_surface(w: int, h: int, radius: int = 12) -> pygame.Surface:
+    return glass_face_surface(
+        w,
+        h,
+        top=PAL["card_top"],
+        bottom=PAL["card_bottom"],
+        edge=PAL["border"],
+        radius=radius,
+        glossy=True,
+        shadow=6,
+    )
+
+
+def band_surface(w: int, h: int) -> pygame.Surface:
+    """Explorer-style glass hero band with a soft bottom shadow zone."""
+    sw, sh = max(2, w * SS), max(2, h * SS)
+    zone = sh + 4 * SS
+    surf = pygame.Surface((sw, zone), pygame.SRCALPHA)
+    for y in range(sh):
+        t = y / max(1, sh - 1)
+        c = mix(hexc(PAL["band_top"]), hexc(PAL["band_bottom"]), t)
+        surf.fill((*c, 255), (0, y, sw, 1))
+    gloss_h = int(sh * 0.5)
+    for y in range(gloss_h):
+        a = int(70 * (1.0 - y / max(1, gloss_h)))
+        surf.fill((255, 255, 255, a), (0, y, sw, 1))
+    surf.fill(with_alpha(hexc(PAL["edge_hi"]), 200), (0, 0, sw, SS))
+    surf.fill(with_alpha(hexc(PAL["edge_lo"]), 170), (0, sh - SS, sw, SS))
+    for i in range(4 * SS):
+        a = int(38 * (1.0 - i / (4 * SS)))
+        surf.fill((PAL["shadow"][0], PAL["shadow"][1], PAL["shadow"][2], a),
+                  (0, sh + i, sw, 1))
+    surf = pygame.transform.smoothscale(surf, (max(1, w), max(1, h + 4)))
+    return surf
+
+
+def bg_gradient_surface(w: int, h: int) -> pygame.Surface:
+    surf = pygame.Surface((w, h))
+    top = hexc(PAL["bg_top"])
+    bottom = hexc(PAL["bg_bottom"])
     for y in range(h):
-        yn = (y + 0.5) / h
-        if yn < 0.14:
-            col = _mix_hex("#f2f9fe", "#e0effb", yn / 0.14)
-        elif yn < 0.60:
-            col = _mix_hex("#e0effb", "#cfe5f7", (yn - 0.14) / 0.46)
+        surf.fill(mix(top, bottom, y / max(1, h - 1)), (0, y, w, 1))
+    for _ in range(26):
+        x = random.randint(0, max(0, w - 1))
+        y = random.randint(0, max(0, h - 1))
+        r = random.randint(1, 3)
+        pygame.draw.circle(
+            surf, (255, 255, 255), (x, y),
+            r,
+        )
+    return surf
+
+
+def _asset_path(name: str) -> str:
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, "assets", name)
+
+
+_icon_cache: dict = {}
+
+
+def icon_surface(name: str, size: int | None = None) -> pygame.Surface:
+    key = (name, size)
+    if key in _icon_cache:
+        return _icon_cache[key]
+    path = _asset_path(name)
+    try:
+        surf = pygame.image.load(path).convert_alpha()
+    except Exception:
+        surf = fallback_app_icon(size or 24)
+    if size is not None and surf.get_size() != (size, size):
+        surf = pygame.transform.smoothscale(surf, (size, size))
+    _icon_cache[key] = surf
+    return surf
+
+
+def fallback_app_icon(size: int = 24) -> pygame.Surface:
+    surf = pygame.Surface((size, size), pygame.SRCALPHA)
+    pygame.draw.rect(
+        surf, hexc(PAL["cyan"]), (size // 8, size // 8,
+                                  size - size // 4, size - size // 4),
+        border_radius=max(2, size // 5),
+    )
+    return surf
+
+
+def app_icon() -> pygame.Surface:
+    return icon_surface("app_icon.png", 32)
+
+
+# --------------------------------------------------------------------------- #
+# Fonts & text cache                                                           #
+# --------------------------------------------------------------------------- #
+
+class FontBank:
+    _cache: dict = {}
+
+    @classmethod
+    def get(cls, size: int, bold: bool = False) -> pygame.font.Font:
+        key = (size, bold)
+        if key not in cls._cache:
+            try:
+                font = pygame.font.SysFont("segoeui,arial,helvetica", size,
+                                           bold=bold)
+            except Exception:
+                font = pygame.font.Font(None, size)
+            cls._cache[key] = font
+        return cls._cache[key]
+
+
+class TextCache:
+    _cache: dict = {}
+    _order: deque = deque()
+    cap = 800
+
+    @classmethod
+    def render(cls, text: str, size: int, bold: bool = False,
+               color=(30, 52, 74)) -> pygame.Surface:
+        key = (text, size, bold, tuple(color))
+        hit = cls._cache.get(key)
+        if hit is not None:
+            return hit
+        surf = FontBank.get(size, bold).render(text, True, color)
+        cls._cache[key] = surf
+        cls._order.append(key)
+        while len(cls._order) > cls.cap:
+            old = cls._order.popleft()
+            cls._cache.pop(old, None)
+        return surf
+
+
+def draw_text(surf, text, pos, size=14, bold=False, color=(30, 52, 74)):
+    surf.blit(TextCache.render(text, size, bold, tuple(color)), pos)
+
+
+def wrap_text(text: str, size: int, max_w: int, bold=False) -> list:
+    words = text.split()
+    lines = []
+    cur = ""
+    for word in words:
+        trial = (cur + " " + word).strip()
+        if FontBank.get(size, bold).size(trial)[0] <= max_w or not cur:
+            cur = trial
         else:
-            col = _mix_hex("#cfe5f7", "#bdd9f1", min(1.0, (yn - 0.60) / 0.10))
-        rows.append(col)
-    return rows
+            lines.append(cur)
+            cur = word
+    if cur:
+        lines.append(cur)
+    return lines or [""]
 
 
-def _corner_inset(dy: float, r: float) -> float:
-    if dy >= r:
-        return 0.0
-    return r - (r * r - (r - dy) * (r - dy)) ** 0.5
+# --------------------------------------------------------------------------- #
+# Widgets                                                                      #
+# --------------------------------------------------------------------------- #
 
+class GlassButton:
+    kinds = {
+        "glass": {"top": (250, 253, 255), "bottom": (198, 224, 243),
+                  "edge": (150, 190, 220), "text": (24, 44, 66)},
+        "green": {"top": (168, 224, 150), "bottom": (86, 176, 76),
+                  "edge": (56, 128, 52), "text": (255, 255, 255)},
+        "red": {"top": (238, 148, 132), "bottom": (202, 84, 68),
+                "edge": (150, 56, 44), "text": (255, 255, 255)},
+    }
 
-def _render_icon_data(accent_hex: str, glyph, size: int = 28) -> str:
-    base = _hex_to_rgb(accent_hex)
-    hi = _mix(base, (255, 255, 255), 0.45)
-    lo = _mix(base, (0, 0, 0), 0.35)
-    radius = size // 3
+    def __init__(self, app, label, size=(160, 34), kind="glass",
+                 icon=None, icon_disabled=None, on_click=None,
+                 text_size=15, bold=True):
+        self.app = app
+        self.label = label
+        self.size = size
+        self.kind = kind
+        self.icon = icon
+        self.icon_disabled = icon_disabled
+        self.on_click = on_click
+        self.text_size = text_size
+        self.bold = bold
+        self.enabled = True
+        self.visible = True
+        self.rect = pygame.Rect(0, 0, *size)
+        self.hover = False
+        self.pressed = False
+        self._faces: dict = {}
 
-    def base_pixel(x, y):
-        r, g, b = _mix(hi, lo, (x + y) / (2 * (size - 1)))
-        if glyph(x, y, size):
-            r = g = b = 255
-        a = 255
-        near_x = min(x, size - 1 - x)
-        near_y = min(y, size - 1 - y)
-        if near_x < radius and near_y < radius:
-            dx2 = radius - near_x - 0.5
-            dy2 = radius - near_y - 0.5
-            if dx2 * dx2 + dy2 * dy2 > radius * radius:
-                a = 0
-        return (r, g, b, a)
+    def set_enabled(self, value: bool):
+        self.enabled = bool(value)
 
-    def pixel(x, y):
-        rs = gs = bs = total_a = 0
-        for sx in (0.25, 0.75):
-            for sy in (0.25, 0.75):
-                r, g, b, a = base_pixel(x + sx - 0.5, y + sy - 0.5)
-                rs += r * a
-                gs += g * a
-                bs += b * a
-                total_a += a
-        if total_a == 0:
-            return (0, 0, 0, 0)
-        return (
-            int(rs / total_a),
-            int(gs / total_a),
-            int(bs / total_a),
-            int(total_a / 4),
-        )
+    def set_label(self, label: str):
+        if label != self.label:
+            self.label = label
+            self._faces.clear()
 
-    return _png_photo_data(size, size, pixel)
+    def set_icon(self, icon, icon_disabled=None):
+        self.icon = icon
+        self.icon_disabled = icon_disabled
+        self._faces.clear()
 
-
-class RoundedCard(tk.Canvas):
-    """
-    Custom Canvas-based card container with smooth rounded corners,
-    subtle glowing border, top accent stripe, and auto-resizing inner frame.
-    """
-
-    def __init__(
-        self,
-        parent,
-        bg_outer: str,
-        bg_card: str,
-        border_color: str,
-        accent_color: str,
-        radius: int = 16,
-        pad_x: int = 18,
-        pad_y: int = 16,
-    ):
-        super().__init__(
-            parent,
-            bg=bg_outer,
-            highlightthickness=0,
-            bd=0,
-        )
-        self.bg_outer = bg_outer
-        self.bg_card = bg_card
-        self.border_color = border_color
-        self.accent_color = accent_color
-        self.radius = radius
-        self.pad_x = pad_x
-        self.pad_y = pad_y
-        self._row_cache = {}
-
-        self.inner = tk.Frame(self, bg=bg_card)
-        self._win_id = self.create_window(
-            (pad_x, pad_y), window=self.inner, anchor="nw"
-        )
-
-        self.bind("<Configure>", self._on_canvas_configure)
-        self.inner.bind("<Configure>", self._on_inner_configure)
-
-    def _on_inner_configure(self, _event=None):
-        req_h = self.inner.winfo_reqheight() + (self.pad_y * 2)
-        if self.winfo_height() != req_h:
-            self.configure(height=req_h)
-        self._redraw()
-
-    def _on_canvas_configure(self, event):
-        inner_w = max(10, event.width - (self.pad_x * 2))
-        self.itemconfigure(self._win_id, width=inner_w)
-        self._redraw()
-
-    def _round_rect_points(self, x1, y1, x2, y2, r):
-        return [
-            x1 + r, y1,
-            x2 - r, y1,
-            x2, y1,
-            x2, y1 + r,
-            x2, y2 - r,
-            x2, y2,
-            x2 - r, y2,
-            x1 + r, y2,
-            x1, y2,
-            x1, y2 - r,
-            x1, y1 + r,
-            x1, y1,
-        ]
-
-    def _redraw(self):
-        self.delete("card_bg")
-        w = self.winfo_width()
-        h = self.winfo_height()
-        if w < 20 or h < 20:
-            return
-
-        r = min(self.radius, w // 4, h // 4)
-
-        # Soft Aero drop shadow behind the card
-        self.create_polygon(
-            self._round_rect_points(4, 5, w, h + 1, r),
-            smooth=True,
-            fill=_mix_hex(self.bg_outer, "#1c3a55", 0.15),
-            outline="",
-            tags="card_bg",
-        )
-
-        rows = self._row_cache.get(h)
-        if rows is None:
-            shade = _mix_hex(self.bg_card, "#24425e", 0.5)
-            rows = []
-            for y in range(h):
-                col = self.bg_card
-                g = max(0.0, 1.0 - y / 10.0)
-                if g > 0:
-                    col = _mix_hex(col, "#ffffff", g * 0.5)
-                s = max(0.0, 1.0 - (h - 1 - y) / 14.0)
-                if s > 0:
-                    col = _mix_hex(col, shade, s * 0.12)
-                rows.append(col)
-            self._row_cache[h] = rows
-
-        # Glossy glass body, row by row so the gloss stays smooth
-        for y in range(1, h - 1):
-            inset = 1.0 + max(
-                _corner_inset(y + 0.5, r),
-                _corner_inset(h - 1 - y - 0.5, r),
-            )
-            x1 = inset
-            x2 = w - 1 - inset
-            if x2 <= x1:
-                continue
-            self.create_rectangle(
-                x1, y, x2, y + 1, fill=rows[y], outline="", tags="card_bg"
-            )
-
-        # Crisp glass border
-        pts = self._round_rect_points(1, 1, w - 2, h - 2, r)
-        self.create_polygon(
-            pts,
-            smooth=True,
-            fill="",
-            outline=self.border_color,
-            width=1.5,
-            tags="card_bg",
-        )
-        # Glowing top accent highlight bar
-        bar_w = min(110, max(50, w // 4))
-        self.create_line(
-            self.pad_x,
-            2,
-            self.pad_x + bar_w,
-            2,
-            fill=self.accent_color,
-            width=3,
-            capstyle="round",
-            tags="card_bg",
-        )
-        self.tag_lower("card_bg")
-
-
-class NeonProgressBar(tk.Canvas):
-    """
-    Custom sleek neon progress bar with gradient-like dual tone fill,
-    percentage overlay, and smooth visual updates.
-    """
-
-    def __init__(self, parent, bg_card: str, trough: str, fill_primary: str, fill_glow: str):
-        super().__init__(
-            parent,
-            height=28,
-            bg=bg_card,
-            highlightthickness=0,
-            bd=0,
-        )
-        self.trough = trough
-        self.fill_primary = fill_primary
-        self.fill_glow = fill_glow
-        self._value = 0.0
-        self._maximum = 100.0
-        self.bind("<Configure>", lambda e: self._draw())
-
-    def set_progress(self, value: float, maximum: float):
-        self._value = max(0.0, value)
-        self._maximum = max(1.0, maximum)
-        self._draw()
-
-    def _fill_pill(self, x1, y1, x2, y2, color, cap_w):
-        cap = max(2, min((y2 - y1) // 2, cap_w))
-        self.create_oval(x1, y1, x1 + cap * 2, y2, fill=color, outline="")
-        self.create_oval(x2 - cap * 2, y1, x2, y2, fill=color, outline="")
-        if x1 + cap < x2 - cap:
-            self.create_rectangle(x1 + cap, y1, x2 - cap, y2, fill=color, outline="")
-
-    def _draw(self):
-        self.delete("all")
-        w = self.winfo_width()
-        h = self.winfo_height()
-        if w < 10:
-            return
-
-        r = h // 2
-        # Recessed glass trough
-        self.create_rectangle(r, 2, w - r, h - 2, fill=self.trough, outline="")
-        self.create_oval(2, 2, h - 2, h - 2, fill=self.trough, outline="")
-        self.create_oval(w - h + 2, 2, w - 2, h - 2, fill=self.trough, outline="")
-        self.create_line(r, 3, w - r, 3, fill=_mix_hex(self.trough, "#000000", 0.10))
-
-        ratio = min(1.0, self._value / self._maximum)
-        fill_w = int((w - 4) * ratio)
-
-        if fill_w > 6:
-            end_x = min(w - 2, 2 + fill_w)
-            mid_y = h // 2 + 1
-            lit = _mix_hex(self.fill_primary, "#ffffff", 0.42)
-            self._fill_pill(2, 2, end_x, mid_y, lit, fill_w // 2)
-            self._fill_pill(2, mid_y, end_x, h - 2, self.fill_primary, fill_w // 2)
-            self.create_line(
-                4,
-                mid_y - 1,
-                max(4, end_x - 3),
-                mid_y - 1,
-                fill=_mix_hex(self.fill_primary, "#ffffff", 0.6),
-            )
-            cap_g = min(h - 4, fill_w)
-            self.create_oval(
-                max(2, end_x - cap_g), 2, end_x, h - 2,
-                fill=self.fill_glow, outline=""
-            )
-
-        pct = ratio * 100.0
-        self.create_text(
-            w // 2,
-            h // 2,
-            text=f"{pct:5.1f}%",
-            fill="#173f66",
-            font=("Segoe UI", 11, "bold"),
-        )
-
-
-class ThroughputSparkline(tk.Canvas):
-    """
-    Real-time live throughput sparkline chart showing MB/s history over time.
-    """
-
-    def __init__(self, parent, bg_card: str, line_color: str, fill_color: str, border_color: str):
-        super().__init__(
-            parent,
-            height=72,
-            bg=bg_card,
-            highlightthickness=1,
-            highlightbackground=border_color,
-            bd=0,
-        )
-        self.line_color = line_color
-        self.fill_color = fill_color
-        self.samples = deque([0.0] * 40, maxlen=40)
-        self.bind("<Configure>", lambda e: self._draw())
-
-    def push(self, mbs: float):
-        self.samples.append(max(0.0, mbs))
-        self._draw()
-
-    def reset(self):
-        self.samples = deque([0.0] * 40, maxlen=40)
-        self._draw()
-
-    def _draw(self):
-        self.delete("all")
-        w = self.winfo_width()
-        h = self.winfo_height()
-        if w < 20 or h < 10:
-            return
-
-        # Subtle grid line
-        self.create_line(0, h // 2, w, h // 2, fill="#b9d4e8", dash=(3, 3))
-
-        peak = max(max(self.samples), 10.0)
-        n = len(self.samples)
-        step_x = w / max(1, n - 1)
-
-        pts = []
-        for i, val in enumerate(self.samples):
-            x = i * step_x
-            y = h - 4 - ((val / peak) * (h - 10))
-            pts.extend([x, y])
-
-        if len(pts) >= 4:
-            poly_pts = [0, h] + pts + [w, h]
-            self.create_polygon(poly_pts, fill=self.fill_color, outline="")
-            self.create_line(pts, fill=self.line_color, width=2, smooth=True)
-
-
-class ForgeButton(tk.Canvas):
-    """Windows 7 style glass button with a per-pixel rendered gloss face, a PNG icon, hover state, and a dimmed disabled state."""
-
-    def __init__(
-        self,
-        parent,
-        text: str,
-        command=None,
-        icon=None,
-        icon_disabled=None,
-        bg_outer: str = "#ffffff",
-        face=("#eaf5fd", "#c9e2f6"),
-        face_hover=None,
-        face_disabled=("#e6eef5", "#d2dfea"),
-        text_color: str = "#123c63",
-        text_color_disabled: str = "#7e93a5",
-        edge: str = "#8fb8d9",
-        edge_disabled: str = "#b9c9d6",
-        font=("Segoe UI", 12, "bold"),
-        radius: int = 12,
-        pad_x: int = 16,
-        pad_y: int = 9,
-        icon_gap: int = 8,
-    ):
-        self._font_obj = tkfont.Font(font=font)
-        text_w = self._font_obj.measure(text)
-        icon_w = icon.width() if icon is not None else 0
-        icon_h = icon.height() if icon is not None else 0
-        req_w = pad_x * 2 + text_w + (icon_gap + icon_w if icon is not None else 0)
-        req_h = pad_y * 2 + max(self._font_obj.metrics("linespace"), icon_h)
-
-        super().__init__(
-            parent,
-            width=req_w,
-            height=req_h,
-            bg=bg_outer,
-            highlightthickness=0,
-            bd=0,
-        )
-        self._command = command
-        self._text = text
-        self._icon = icon
-        self._icon_disabled = icon_disabled if icon_disabled is not None else icon
-        self._face = face
-        self._face_hover = face_hover if face_hover is not None else face
-        self._face_disabled = face_disabled
-        self._text_color = text_color
-        self._text_color_disabled = text_color_disabled
-        self._edge = edge
-        self._edge_disabled = edge_disabled
-        self._font = font
-        self._radius = radius
-        self._icon_gap = icon_gap
-        self._req_w = req_w
-        self._req_h = req_h
-        self._hover = False
-        self._enabled = True
-        self._face_cache = {}
-
-        self.bind("<Button-1>", self._on_click)
-        self.bind("<Enter>", lambda e: self._set_hover(True))
-        self.bind("<Leave>", lambda e: self._set_hover(False))
-        self.bind("<Configure>", lambda e: self._draw())
-        self._draw()
-
-    def _set_hover(self, hover: bool):
-        if self._enabled and hover != self._hover:
-            self._hover = hover
-            self._draw()
-
-    def _on_click(self, _event=None):
-        if self._enabled and self._command is not None:
-            self._command()
-
-    def set_enabled(self, enabled: bool):
-        """Toggles between the glossy active look and the flat disabled look."""
-        if self._enabled != enabled:
-            self._enabled = enabled
-            self.configure(cursor="hand2" if enabled else "arrow")
-            self._draw()
-
-    def _get_face(self, w: int, h: int):
-        if self._enabled:
-            top, bottom = self._face_hover if self._hover else self._face
-            edge = self._edge
-            glossy = True
-            key = (w, h, "hover" if self._hover else "normal")
+    def face(self, w: int, h: int, state: str) -> pygame.Surface:
+        key = (w, h, state)
+        if key in self._faces:
+            return self._faces[key]
+        base = self.kinds[self.kind]
+        if state == "disabled":
+            top, bottom, edge = mix(base["top"], (240, 244, 248), 0.55), \
+                mix(base["bottom"], (240, 244, 248), 0.55), \
+                mix(base["edge"], (208, 216, 224), 0.6)
+        elif state == "hover":
+            top = mix(base["top"], (255, 255, 255), 0.5)
+            bottom = mix(base["bottom"], (255, 255, 255), 0.28)
+            edge = mix(base["edge"], PAL["cyan"], 0.4)
+        elif state == "pressed":
+            top = mix(base["bottom"], (0, 0, 0), 0.05)
+            bottom = mix(base["top"], (0, 0, 0), 0.02)
+            edge = mix(base["edge"], (0, 0, 0), 0.15)
         else:
-            top, bottom = self._face_disabled
-            edge = self._edge_disabled
-            glossy = False
-            key = (w, h, "disabled")
-        face = self._face_cache.get(key)
-        if face is None:
-            radius = max(6, min(self._radius, w // 2, h // 2))
-            face = tk.PhotoImage(
-                master=self,
-                data=_glass_face_data(w, h, top, bottom, edge, radius, glossy, shadow=True),
-            )
-            if len(self._face_cache) > 40:
-                self._face_cache.clear()
-            self._face_cache[key] = face
+            top, bottom, edge = base["top"], base["bottom"], base["edge"]
+        face = glass_face_surface(w, h, top=top, bottom=bottom, edge=edge,
+                                  radius=8, glossy=True, shadow=0)
+        self._faces[key] = face
         return face
 
-    def _draw(self):
-        w = max(self._req_w, self.winfo_width())
-        h = max(self._req_h, self.winfo_height())
-        face = self._get_face(w, h)
-        self.delete("all")
-        self.create_image(0, 0, image=face, anchor="nw")
+    def text_color(self) -> tuple:
+        if not self.enabled:
+            return (150, 162, 174)
+        return self.kinds[self.kind]["text"]
 
-        if self._enabled:
-            fg = self._text_color
-            icon = self._icon
+    def draw(self, surf):
+        if not self.visible:
+            return
+        w, h = self.rect.size
+        if not self.enabled:
+            state = "disabled"
+        elif self.pressed:
+            state = "pressed"
+        elif self.hover:
+            state = "hover"
         else:
-            fg = self._text_color_disabled
-            icon = self._icon_disabled
-
-        content_w = self._font_obj.measure(self._text)
+            state = "normal"
+        face = self.face(w, h, state)
+        shadow_off = 1 if state == "pressed" else 0
+        surf.blit(face, (self.rect.x, self.rect.y + shadow_off))
+        icon = None
+        if self.icon is not None:
+            icon = self.icon if self.enabled else (
+                self.icon_disabled or self.icon)
+        text_surf = TextCache.render(self.label, self.text_size, self.bold,
+                                     self.text_color())
+        total_w = text_surf.get_width()
         if icon is not None:
-            content_w += icon.width() + self._icon_gap
-
-        x = max(6, (w - content_w) / 2)
-        cy = h / 2
+            total_w += icon.get_width() + 8
+        x = self.rect.x + (w - total_w) // 2
+        y = self.rect.y + (h - text_surf.get_height()) // 2 + shadow_off
         if icon is not None:
-            self.create_image(x, cy, image=icon, anchor="w")
-            x += icon.width() + self._icon_gap
-        self.create_text(
-            x,
-            cy,
-            text=self._text,
-            anchor="w",
-            fill=fg,
-            font=self._font,
+            iy = self.rect.y + (h - icon.get_height()) // 2 + shadow_off
+            surf.blit(icon, (x, iy))
+            x += icon.get_width() + 8
+        surf.blit(text_surf, (x, y))
+
+    def handle(self, event, pos) -> bool:
+        if not self.visible or not self.enabled:
+            return False
+        if event.type == pygame.MOUSEMOTION:
+            self.hover = self.rect.collidepoint(pos)
+            return False
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.rect.collidepoint(pos):
+                self.pressed = True
+                return True
+        elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+            was = self.pressed
+            self.pressed = False
+            if was and self.rect.collidepoint(pos):
+                if self.on_click:
+                    self.on_click()
+                return True
+        return False
+
+
+class TextEntry:
+    def __init__(self, app, value="", width=140, numeric=False):
+        self.app = app
+        self.value = value
+        self.width = width
+        self.height = 30
+        self.numeric = numeric
+        self.rect = pygame.Rect(0, 0, width, self.height)
+        self.focused = False
+        self.caret = len(value)
+        self.blink = 0.0
+        self._face: dict = {}
+
+    def face(self, w: int, h: int) -> pygame.Surface:
+        key = (w, h, self.focused)
+        if key in self._face:
+            return self._face[key]
+        surf = pygame.Surface((w * SS, h * SS), pygame.SRCALPHA)
+        for y in range(h * SS):
+            t = y / max(1, h * SS - 1)
+            c = mix((233, 240, 246), (255, 255, 255), t)
+            in_top, in_bot = row_insets(y, h * SS, 4 * SS)
+            surf.fill((*c, 255), (in_top, y, in_bot - in_top, 1))
+        border = with_alpha(hexc(PAL["cyan"]), 255) if self.focused \
+            else with_alpha(hexc(PAL["input_border"]), 255)
+        for y in range(h * SS):
+            in_top, in_bot = row_insets(y, h * SS, 4 * SS)
+            for x in (in_top, in_bot - 1):
+                surf.set_at((x, y), border)
+        if self.focused:
+            glow = with_alpha(hexc(PAL["cyan"]), 90)
+            for y in range(h * SS):
+                in_top, in_bot = row_insets(y, h * SS, 4 * SS)
+                for x in (in_top - 1, in_bot):
+                    if 0 <= x < w * SS:
+                        surf.set_at((x, y), glow)
+        surf = pygame.transform.smoothscale(surf, (w, h))
+        self._face[key] = surf
+        return surf
+
+    def draw(self, surf):
+        w, h = self.rect.size
+        surf.blit(self.face(w, h), self.rect.topleft)
+        pygame.draw.rect(
+            surf, hexc(PAL["input_bg"]),
+            (self.rect.x + 2, self.rect.y + 2, w - 4, h - 4),
+            border_radius=3,
         )
+        text_surf = TextCache.render(self.value, 15, False, PAL["fg"])
+        max_text_w = w - 16
+        if text_surf.get_width() > max_text_w:
+            shown = self.value
+            while shown and FontBank.get(15).size(shown)[0] > max_text_w:
+                shown = shown[1:]
+            text_surf = TextCache.render(shown, 15, False, PAL["fg"])
+        ty = self.rect.y + (h - text_surf.get_height()) // 2
+        surf.blit(text_surf, (self.rect.x + 8, ty))
+        if self.focused:
+            self.blink += self.app.clock.get_time() / 1000.0
+            if (self.blink % 1.0) < 0.55:
+                cx = self.rect.x + 8 + text_surf.get_width()
+                cx = min(cx, self.rect.right - 6)
+                pygame.draw.line(
+                    surf, hexc(PAL["cyan_dark"]),
+                    (cx, self.rect.y + 6), (cx, self.rect.bottom - 6), 2,
+                )
+
+    def handle(self, event, pos) -> bool:
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            self.focused = self.rect.collidepoint(pos)
+            return self.focused
+        if not self.focused:
+            return False
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_BACKSPACE:
+                self.value = self.value[: max(0, self.caret - 1)]
+                self.caret = max(0, self.caret - 1)
+                return True
+            if event.key == pygame.K_DELETE:
+                self.value = self.value[:self.caret] + self.value[self.caret + 1:]
+                return True
+            if event.key == pygame.K_LEFT:
+                self.caret = max(0, self.caret - 1)
+                return True
+            if event.key == pygame.K_RIGHT:
+                self.caret = min(len(self.value), self.caret + 1)
+                return True
+            if event.key == pygame.K_HOME:
+                self.caret = 0
+                return True
+            if event.key == pygame.K_END:
+                self.caret = len(self.value)
+                return True
+            if event.key == pygame.K_v and event.mod & pygame.KMOD_CTRL:
+                try:
+                    text = pygame.scrap.get_text()
+                    if text:
+                        self._insert(text)
+                except Exception:
+                    pass
+                return True
+            if event.unicode and event.unicode.isprintable():
+                ch = event.unicode
+                if self.numeric and ch not in "0123456789.":
+                    return True
+                self._insert(ch)
+                return True
+        return False
+
+    def _insert(self, text: str):
+        if self.numeric:
+            text = "".join(c for c in text if c in "0123456789.")
+        self.value = self.value[:self.caret] + text + self.value[self.caret:]
+        self.caret += len(text)
 
 
-class BulkRandomFileGeneratorApp:
-    """
-    Ultra-fast, fully responsive, luxurious obsidian-neon Tkinter GUI for generating
-    millions of files or multi-gigabyte datasets with customizable formats & entropy.
-    """
+class Dropdown:
+    def __init__(self, app, options, index=0, width=230, on_change=None):
+        self.app = app
+        self.options = list(options)
+        self.index = index
+        self.width = width
+        self.height = 30
+        self.on_change = on_change
+        self.rect = pygame.Rect(0, 0, width, self.height)
+        self.open = False
+        self._face: dict = {}
 
-    def __init__(self, root: tk.Tk):
-        self.root = root
-        self.root.title("Bulk File Forge — file generator")
-        self.root.geometry("1280x900")
-        self.root.minsize(420, 560)
+    @property
+    def value(self) -> str:
+        return self.options[self.index]
 
-        # Runtime & Concurrency State
+    def set(self, value: str):
+        if value in self.options and value != self.value:
+            self.index = self.options.index(value)
+            if self.on_change:
+                self.on_change(value)
+
+    def face(self, w: int, h: int) -> pygame.Surface:
+        key = (w, h)
+        if key not in self._face:
+            self._face[key] = glass_face_surface(
+                w, h, top=(250, 253, 255), bottom=(210, 231, 246),
+                edge=PAL["input_border"], radius=6, glossy=True, shadow=0)
+        return self._face[key]
+
+    def draw(self, surf):
+        w, h = self.rect.size
+        surf.blit(self.face(w, h), self.rect.topleft)
+        text_surf = TextCache.render(self.value, 14, False, PAL["fg"])
+        ty = self.rect.y + (h - text_surf.get_height()) // 2
+        surf.blit(text_surf, (self.rect.x + 10, ty))
+        ax = self.rect.right - 22
+        ay = self.rect.centery
+        pygame.draw.polygon(
+            surf, hexc(PAL["cyan_dark"]),
+            [(ax, ay - 2), (ax + 10, ay - 2), (ax + 5, ay + 5)],
+        )
+        if self.open:
+            line_h = 30
+            list_h = min(len(self.options), 6) * line_h + 8
+            list_rect = pygame.Rect(
+                self.rect.x, self.rect.bottom + 2, self.width, list_h)
+            panel = glass_face_surface(
+                self.width, list_h, top=(252, 254, 255),
+                bottom=(228, 240, 250), edge=PAL["border"], radius=8,
+                glossy=False, shadow=4)
+            surf.blit(panel, list_rect.topleft)
+            mouse = pygame.mouse.get_pos()
+            for i, opt in enumerate(self.options[:6]):
+                item = pygame.Rect(list_rect.x + 4,
+                                   list_rect.y + 4 + i * line_h,
+                                   self.width - 8, line_h)
+                if item.collidepoint(mouse):
+                    pygame.draw.rect(surf, with_alpha(hexc(PAL["cyan"]), 70),
+                                     item, border_radius=5)
+                color = PAL["cyan_dark"] if i == self.index else PAL["fg"]
+                ts = TextCache.render(opt, 14, i == self.index, color)
+                surf.blit(ts, (item.x + 8,
+                               item.y + (line_h - ts.get_height()) // 2))
+            if len(self.options) > 6:
+                ts = TextCache.render("…", 14, False, PAL["fg_soft"])
+                surf.blit(ts, (list_rect.centerx - 4, list_rect.bottom - 18))
+
+    def list_rect(self) -> pygame.Rect:
+        list_h = min(len(self.options), 6) * 30 + 8
+        return pygame.Rect(self.rect.x, self.rect.bottom + 2, self.width,
+                           list_h)
+
+    def handle(self, event, pos) -> bool:
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.open:
+                if self.list_rect().collidepoint(pos):
+                    idx = (pos[1] - (self.list_rect().y + 4)) // 30
+                    if 0 <= idx < len(self.options):
+                        old = self.value
+                        self.index = idx
+                        if self.on_change and self.value != old:
+                            self.on_change(self.value)
+                self.open = False
+                return True
+            if self.rect.collidepoint(pos):
+                self.open = True
+                return True
+        return False
+
+
+class Checkbox:
+    def __init__(self, app, label, checked=False, on_toggle=None):
+        self.app = app
+        self.label = label
+        self.checked = checked
+        self.on_toggle = on_toggle
+        self.rect = pygame.Rect(0, 0, 200, 26)
+        self.hover = False
+
+    def draw(self, surf):
+        box = pygame.Rect(self.rect.x, self.rect.y, 20, 20)
+        state = "hover" if self.hover else "normal"
+        face = GlassButton(self.app, "", kind="glass").face(box.w, box.h,
+                                                           state)
+        surf.blit(face, box.topleft)
+        if self.checked:
+            pygame.draw.lines(
+                surf, hexc(PAL["emerald_dark"]), False,
+                [(box.x + 4, box.y + 10), (box.x + 8, box.y + 15),
+                 (box.x + 16, box.y + 5)], 3,
+            )
+        ts = TextCache.render(self.label, 15, False, PAL["fg"])
+        surf.blit(ts, (box.right + 8, self.rect.y + (26 - ts.get_height()) // 2))
+
+    def handle(self, event, pos) -> bool:
+        if event.type == pygame.MOUSEMOTION:
+            self.hover = self.rect.collidepoint(pos)
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.rect.collidepoint(pos):
+                self.checked = not self.checked
+                if self.on_toggle:
+                    self.on_toggle(self.checked)
+                return True
+        return False
+
+
+class TogglePill:
+    def __init__(self, app, label, checked=False):
+        self.app = app
+        self.label = label
+        self.checked = checked
+        self.rect = pygame.Rect(0, 0, 84, 30)
+        self.hover = False
+
+    def draw(self, surf):
+        state = "pressed" if self.checked else (
+            "hover" if self.hover else "normal")
+        kind = "green" if self.checked else "glass"
+        face = GlassButton(self.app, "", kind=kind).face(*self.rect.size,
+                                                         state)
+        surf.blit(face, self.rect.topleft)
+        color = (255, 255, 255) if self.checked else PAL["fg_soft"]
+        ts = TextCache.render(self.label, 14, self.checked, color)
+        surf.blit(ts, (self.rect.x + (self.rect.w - ts.get_width()) // 2,
+                       self.rect.y + (self.rect.h - ts.get_height()) // 2))
+
+    def handle(self, event, pos) -> bool:
+        if event.type == pygame.MOUSEMOTION:
+            self.hover = self.rect.collidepoint(pos)
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.rect.collidepoint(pos):
+                self.checked = not self.checked
+                return True
+        return False
+
+
+class ProgressBar:
+    def __init__(self, app, width=380, height=26):
+        self.app = app
+        self.width = width
+        self.height = height
+        self.rect = pygame.Rect(0, 0, width, height)
+        self.value = 0.0
+        self.shimmer = 0.0
+        self._track: dict = {}
+
+    def set_progress(self, done: int, total: int):
+        self.value = (done / total) if total > 0 else 0.0
+
+    def track(self, w: int, h: int) -> pygame.Surface:
+        key = (w, h)
+        if key not in self._track:
+            surf = pygame.Surface((w * SS, h * SS), pygame.SRCALPHA)
+            for y in range(h * SS):
+                t = y / max(1, h * SS - 1)
+                c = mix((226, 238, 247), (244, 250, 254), t)
+                in_top, in_bot = row_insets(y, h * SS, 5 * SS)
+                surf.fill((*c, 255), (in_top, y, in_bot - in_top, 1))
+            for y in range(h * SS):
+                in_top, in_bot = row_insets(y, h * SS, 5 * SS)
+                for x in (in_top, in_bot - 1):
+                    surf.set_at((x, y), with_alpha(hexc(PAL["border"]), 255))
+            surf = pygame.transform.smoothscale(surf, (w, h))
+            self._track[key] = surf
+        return self._track[key]
+
+    def draw(self, surf):
+        w, h = self.rect.size
+        surf.blit(self.track(w, h), self.rect.topleft)
+        fill_w = int((w - 4) * max(0.0, min(1.0, self.value)))
+        if fill_w > 2:
+            fill_h = h - 4
+            fill = pygame.Surface((fill_w * SS, fill_h * SS), pygame.SRCALPHA)
+            for y in range(fill_h * SS):
+                t = y / max(1, fill_h * SS - 1)
+                if t < 0.4:
+                    c = mix((230, 255, 210), hexc(PAL["progress_fill_a"]),
+                            t / 0.4)
+                elif t < 0.72:
+                    c = mix(hexc(PAL["progress_fill_a"]),
+                            hexc(PAL["progress_fill_b"]),
+                            (t - 0.4) / 0.32)
+                else:
+                    c = mix(hexc(PAL["progress_fill_b"]),
+                            mix(hexc(PAL["progress_fill_b"]), (0, 0, 0), 0.12),
+                            (t - 0.72) / 0.28)
+                in_top, in_bot = row_insets(y, fill_h * SS, 4 * SS)
+                fill.fill((*c, 255), (in_top, y, in_bot - in_top, 1))
+            gloss_h = int(fill_h * SS * 0.42)
+            for y in range(gloss_h):
+                a = int(110 * (1.0 - y / max(1, gloss_h)))
+                fill.fill((255, 255, 255, a),
+                          (2 * SS, y, max(0, fill_w * SS - 4 * SS), 1))
+            fill = pygame.transform.smoothscale(fill, (fill_w, fill_h))
+            surf.blit(fill, (self.rect.x + 2, self.rect.y + 2))
+            if self.app.is_running:
+                self.shimmer = (self.shimmer + 0.02) % 1.6
+                sx = self.rect.x + 2 + int((fill_w + 40) * self.shimmer) - 40
+                shim = pygame.Surface((40, fill_h), pygame.SRCALPHA)
+                for x in range(40):
+                    a = int(80 * (1.0 - abs(x - 20) / 20))
+                    shim.fill((255, 255, 255, a), (x, 0, 1, fill_h))
+                clip = self.rect.clip(pygame.Rect(sx, self.rect.y + 2, 40,
+                                                  fill_h))
+                if clip.w > 0:
+                    surf.blit(shim, (sx, self.rect.y + 2),
+                              area=pygame.Rect(clip.x - sx, 0, clip.w, fill_h))
+
+
+class Sparkline:
+    def __init__(self, app, width=180, height=44):
+        self.app = app
+        self.width = width
+        self.height = height
+        self.rect = pygame.Rect(0, 0, width, height)
+        self.samples: deque = deque(maxlen=80)
+
+    def reset(self):
+        self.samples.clear()
+
+    def push(self, value: float):
+        self.samples.append(value)
+
+    def draw(self, surf):
+        bg = pygame.Surface((self.width, self.height), pygame.SRCALPHA)
+        bg.fill((255, 255, 255, 110))
+        pygame.draw.rect(bg, with_alpha(hexc(PAL["border"]), 200),
+                         (0, 0, self.width, self.height), 1, border_radius=6)
+        surf.blit(bg, self.rect.topleft)
+        if len(self.samples) < 2:
+            return
+        peak = max(self.samples) or 1.0
+        pts = []
+        n = len(self.samples)
+        for i, v in enumerate(self.samples):
+            x = self.rect.x + 2 + (self.width - 6) * i / (n - 1)
+            y = self.rect.bottom - 3 - (self.height - 10) * (v / peak)
+            pts.append((x, max(self.rect.y + 2, y)))
+        pygame.draw.lines(surf, hexc(PAL["cyan"]), False, pts, 2)
+        if len(pts) >= 2:
+            pygame.draw.polygon(
+                surf, with_alpha(hexc(PAL["cyan"]), 45),
+                pts + [(pts[-1][0], self.rect.bottom - 2),
+                       (pts[0][0], self.rect.bottom - 2)],
+            )
+
+
+class Modal:
+    def __init__(self, app, title, body, buttons, icon=None):
+        self.app = app
+        self.title = title
+        self.body = body
+        self.icon = icon
+        self.buttons = []
+        self.result = None
+        for label, value, kind in buttons:
+            btn = GlassButton(app, label, size=(120, 32), kind=kind)
+            btn.on_click = (lambda v=value: self._finish(v))
+            self.buttons.append(btn)
+        self.surface = None
+        self.finished = False
+
+    def _finish(self, value):
+        self.result = value
+        self.finished = True
+
+    def layout(self, w, h):
+        panel_w = 480
+        lines = wrap_text(self.body, 15, panel_w - 60)
+        panel_h = 120 + len(lines) * 21 + 60
+        panel = pygame.Rect(0, 0, panel_w, panel_h)
+        panel.center = (w // 2, h // 2)
+        self.panel = panel
+        self.lines = lines
+        btn_w = 120
+        gap = 12
+        total = len(self.buttons) * btn_w + (len(self.buttons) - 1) * gap
+        x = panel.centerx - total // 2
+        for btn in self.buttons:
+            btn.rect = pygame.Rect(x, panel.bottom - 48, btn_w, 32)
+            x += btn_w + gap
+
+    def draw(self, surf):
+        w, h = surf.get_size()
+        self.layout(w, h)
+        dim = pygame.Surface((w, h), pygame.SRCALPHA)
+        dim.fill((24, 44, 66, 90))
+        surf.blit(dim, (0, 0))
+        panel = self.panel
+        face = glass_face_surface(panel.w, panel.h, top=(250, 253, 255),
+                                  bottom=(222, 238, 250), edge=PAL["border"],
+                                  radius=12, glossy=True, shadow=8)
+        surf.blit(face, panel.topleft)
+        tx = panel.x + 24
+        ty = panel.y + 20
+        if self.icon is not None:
+            surf.blit(self.icon, (tx, ty - 2))
+            tx += self.icon.get_width() + 10
+        ts = TextCache.render(self.title, 18, True, PAL["title_dark"])
+        surf.blit(ts, (tx, ty))
+        ly = panel.y + 56
+        for line in self.lines:
+            surf.blit(TextCache.render(line, 15, False, PAL["fg"]),
+                      (panel.x + 24, ly))
+            ly += 21
+        for btn in self.buttons:
+            btn.draw(surf)
+
+
+class FolderBrowser:
+    def __init__(self, app, start_dir):
+        self.app = app
+        self.path = os.path.abspath(start_dir or os.path.expanduser("~"))
+        self.entries: list = []
+        self.scroll = 0
+        self.error = ""
+        self.selected = None
+        self.result = None
+        self.finished = False
+        self.rescan()
+
+    def rescan(self):
+        self.entries = []
+        self.error = ""
+        try:
+            for name in sorted(os.listdir(self.path), key=str.lower):
+                full = os.path.join(self.path, name)
+                if os.path.isdir(full):
+                    self.entries.append(name)
+        except Exception as exc:
+            self.error = str(exc)
+
+    def up(self):
+        parent = os.path.dirname(self.path)
+        if parent != self.path:
+            self.path = parent
+            self.scroll = 0
+            self.rescan()
+
+    def draw(self, surf):
+        w, h = surf.get_size()
+        dim = pygame.Surface((w, h), pygame.SRCALPHA)
+        dim.fill((24, 44, 66, 90))
+        surf.blit(dim, (0, 0))
+        panel = pygame.Rect(0, 0, 640, 520)
+        panel.center = (w // 2, h // 2)
+        self.panel = panel
+        face = glass_face_surface(panel.w, panel.h, top=(250, 253, 255),
+                                  bottom=(222, 238, 250), edge=PAL["border"],
+                                  radius=12, glossy=True, shadow=8)
+        surf.blit(face, panel.topleft)
+        ts = TextCache.render("Choose a folder", 18, True, PAL["title_dark"])
+        surf.blit(ts, (panel.x + 24, panel.y + 18))
+        path_rect = pygame.Rect(panel.x + 24, panel.y + 52, panel.w - 48, 30)
+        pygame.draw.rect(surf, (255, 255, 255), path_rect, border_radius=4)
+        pygame.draw.rect(surf, hexc(PAL["input_border"]), path_rect, 1,
+                         border_radius=4)
+        shown = self.path
+        while shown and FontBank.get(14).size(shown)[0] > path_rect.w - 16:
+            shown = shown[4:] if shown.startswith("…") else shown[1:]
+        surf.blit(TextCache.render("…" + shown if shown != self.path else
+                                   shown, 14, False, PAL["fg"]),
+                  (path_rect.x + 8, path_rect.y + 7))
+        self.btn_up = GlassButton(self.app, "↑ Up", size=(80, 30))
+        self.btn_up.rect = pygame.Rect(panel.x + 24, panel.y + 92, 80, 30)
+        self.btn_up.on_click = self.up
+        self.btn_use = GlassButton(self.app, "Use this folder", size=(160, 32),
+                                   kind="green")
+        self.btn_use.rect = pygame.Rect(panel.right - 200, panel.bottom - 46,
+                                        160, 32)
+        self.btn_use.on_click = lambda: self._finish(self.path)
+        self.btn_cancel = GlassButton(self.app, "Cancel", size=(110, 32))
+        self.btn_cancel.rect = pygame.Rect(panel.right - 320,
+                                           panel.bottom - 46, 110, 32)
+        self.btn_cancel.on_click = lambda: self._finish(None)
+        list_rect = pygame.Rect(panel.x + 24, panel.y + 130, panel.w - 48,
+                                panel.h - 190)
+        self.list_rect = list_rect
+        pygame.draw.rect(surf, (255, 255, 255), list_rect, border_radius=6)
+        pygame.draw.rect(surf, hexc(PAL["border"]), list_rect, 1,
+                         border_radius=6)
+        mouse = pygame.mouse.get_pos()
+        row_h = 26
+        max_rows = (list_rect.h - 8) // row_h
+        self.max_rows = max_rows
+        self.scroll = max(0, min(self.scroll,
+                                 max(0, len(self.entries) - max_rows)))
+        for i in range(max_rows):
+            idx = i + self.scroll
+            if idx >= len(self.entries):
+                break
+            row = pygame.Rect(list_rect.x + 4,
+                              list_rect.y + 4 + i * row_h,
+                              list_rect.w - 8, row_h)
+            hover = row.collidepoint(mouse)
+            if idx == self.selected:
+                pygame.draw.rect(surf, with_alpha(hexc(PAL["cyan"]), 90), row,
+                                 border_radius=4)
+            elif hover:
+                pygame.draw.rect(surf, with_alpha(hexc(PAL["cyan"]), 40), row,
+                                 border_radius=4)
+            icon = icon_surface("btn_folder.png", 18)
+            surf.blit(icon, (row.x + 4, row.y + (row_h - 18) // 2))
+            surf.blit(TextCache.render(self.entries[idx], 14, False,
+                                       PAL["fg"]),
+                      (row.x + 28, row.y + (row_h - 16) // 2))
+        if self.error:
+            surf.blit(TextCache.render(self.error, 13, False,
+                                       hexc(PAL["danger"])),
+                      (list_rect.x + 6, list_rect.y + 6))
+        if len(self.entries) > max_rows:
+            bar_h = max(20, int(list_rect.h * max_rows /
+                                max(1, len(self.entries))))
+            bar_y = list_rect.y + int((list_rect.h - bar_h) * self.scroll /
+                                      max(1, len(self.entries) - max_rows))
+            pygame.draw.rect(surf, with_alpha(hexc(PAL["border"]), 180),
+                             (list_rect.right - 6, bar_y, 4, bar_h),
+                             border_radius=2)
+        self.btn_up.draw(surf)
+        self.btn_use.draw(surf)
+        self.btn_cancel.draw(surf)
+
+    def _finish(self, value):
+        self.result = value
+        self.finished = True
+
+    def handle(self, event, pos) -> bool:
+        for btn in (self.btn_up, self.btn_use, self.btn_cancel):
+            if btn.handle(event, pos):
+                return True
+        if event.type == pygame.MOUSEBUTTONDOWN:
+            if event.button == 1 and self.list_rect.collidepoint(pos):
+                idx = (pos[1] - (self.list_rect.y + 4)) // 26 + self.scroll
+                if 0 <= idx < len(self.entries):
+                    self.selected = idx
+                    return True
+            elif event.button == 3 and self.list_rect.collidepoint(pos):
+                idx = (pos[1] - (self.list_rect.y + 4)) // 26 + self.scroll
+                if 0 <= idx < len(self.entries):
+                    self.path = os.path.join(self.path, self.entries[idx])
+                    self.selected = None
+                    self.scroll = 0
+                    self.rescan()
+                    return True
+            elif event.button == 4:
+                self.scroll = max(0, self.scroll - 3)
+                return True
+            elif event.button == 5:
+                self.scroll = min(max(0, len(self.entries) - self.max_rows),
+                                  self.scroll + 3)
+                return True
+        if event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+            if self.selected is not None and self.list_rect.collidepoint(pos):
+                idx = (pos[1] - (self.list_rect.y + 4)) // 26 + self.scroll
+                if idx == self.selected:
+                    self.path = os.path.join(self.path,
+                                             self.entries[idx])
+                    self.selected = None
+                    self.scroll = 0
+                    self.rescan()
+                    return True
+            self.selected = None
+        return False
+
+
+# --------------------------------------------------------------------------- #
+# Application                                                                  #
+# --------------------------------------------------------------------------- #
+
+class ForgeApp:
+    CONTENT_W = 1240
+    PAD = 20
+
+    def __init__(self):
+        pygame.init()
+        pygame.display.set_caption(APP_TITLE)
+        pygame.display.set_icon(app_icon())
+        self.flags = pygame.RESIZABLE
+        self.window = pygame.display.set_mode((1280, 900), self.flags)
+        self.W, self.H = self.window.get_size()
+        self.clock = pygame.time.Clock()
+        self.running = True
+        self.scroll = 0
+        self.content_h = 0
+        self.wide = self.W >= 1060
+        self._band_cache: dict = {}
+        self._bg_cache: dict = {}
+        self.bg = None
+        self.band = None
+        try:
+            pygame.scrap.init()
+        except Exception:
+            pass
+
+        self._init_state()
+        self._build_widgets()
+        self.layout()
+
         self.is_running = False
         self.stop_event = threading.Event()
         self.worker_thread = None
-        self._layout_mode = ""
-
-        # Precompute C-speed 256-byte translation table for instant ASCII generation
-        ascii_chars = (string.ascii_letters + string.digits + " \n").encode("ascii")
+        self._ui_queue: deque = deque()
+        self._queue_lock = threading.Lock()
+        self.modal: Modal | None = None
+        self.browser: FolderBrowser | None = None
         self._ascii_trans_table = bytes(
-            ascii_chars[i % len(ascii_chars)] for i in range(256)
+            (b if 32 <= b < 127 else 63) for b in range(256)
         )
 
-        # Luxurious Obsidian & Cyberpunk Neon Palette
-        self.colors = {
-            "bg": "#cfe6f7",             # Aero sky desktop
-            "card": "#f4fafe",           # Frosted white glass
-            "card_alt": "#e2f0fb",       # Deeper glass tile
-            "border": "#a9cce6",         # Glass edge
-            "input_bg": "#ffffff",       # White recessed field
-            "fg": "#163a5f",             # Deep sea ink
-            "fg_muted": "#4d7396",       # Faded denim
-            "cyan": "#1e8fd5",           # Aero blue
-            "cyan_hover": "#3aa6e8",
-            "indigo": "#5b74c9",         # Periwinkle glass
-            "indigo_hover": "#7a90db",
-            "emerald": "#3aa757",        # Aero green
-            "emerald_hover": "#4dbd6e",
-            "emerald_glow": "#7fd99a",
-            "purple": "#8a6fd1",         # Soft violet
-            "amber": "#e8a13a",
-            "danger": "#d84a3a",         # Glossy alarm red
-            "danger_hover": "#e85f4f",
-            "spark_fill": "#cfe7f8",     # Translucent blue chart fill
+    # ------------------------------------------------------------------ #
+    # State                                                               #
+    # ------------------------------------------------------------------ #
+
+    def _init_state(self):
+        self.output_dir = os.path.join(os.path.expanduser("~"),
+                                       "BulkRandomFiles")
+        self.file_count = "1000"
+        self.size_mode = "fixed"
+        self.fixed_size = "512"
+        self.min_size = "10"
+        self.max_size = "1024"
+        self.size_unit = "KB"
+        self.custom_ext = ""
+        self.preset_ext_checked = {ext: ext in (".bin", ".txt")
+                                   for ext in PRESET_EXTENSIONS}
+        self.naming_index = 0
+        self.file_prefix = "rand_file"
+        self.subfolder_split = True
+        self.files_per_folder = "1000"
+        self.thread_count = str(min(32, (os.cpu_count() or 4) * 2))
+        self.random_mode_index = 0
+
+        self.status_text = "Engine idle — ready to generate."
+        self.stat_files = "0 / 0"
+        self.stat_data = "0.00 MB"
+        self.stat_speed = "0.0 MB/s"
+        self.stat_time = "0.0s"
+
+    def _build_widgets(self):
+        self.hero_bolt = icon_surface("hero_bolt.png", 44)
+        self.section_icons = {
+            "dest": icon_surface("section_folder.png", 22),
+            "types": icon_surface("section_file.png", 22),
+            "content": icon_surface("section_bolt.png", 22),
+            "exec": icon_surface("section_chart.png", 22),
+        }
+        self.kpi_icons = {
+            "files": icon_surface("kpi_files.png", 30),
+            "data": icon_surface("kpi_data.png", 30),
+            "speed": icon_surface("kpi_speed.png", 30),
+            "time": icon_surface("kpi_time.png", 30),
         }
 
-        # Interface iconography: PNG assets with a procedural fallback
-        self._assets_dir = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), "assets"
-        )
-
-        self._img_refs = []
-        self._section_icons = {}
-        for key, accent, glyph, asset in (
-            ("dest", self.colors["cyan"], _glyph_folder, "section_folder.png"),
-            ("types", self.colors["indigo"], _glyph_file, "section_file.png"),
-            ("rand", self.colors["purple"], _glyph_bolt, "section_bolt.png"),
-            ("exec", self.colors["emerald"], _glyph_chart, "section_chart.png"),
-        ):
-            img = self._load_icon(asset)
-            if img is None:
-                img = tk.PhotoImage(data=_render_icon_data(accent, glyph))
-                self._img_refs.append(img)
-            self._section_icons[key] = img
-
-        self._app_icon = self._load_icon("app_icon.png")
-        if self._app_icon is None:
-            self._app_icon = tk.PhotoImage(
-                data=_render_icon_data(self.colors["cyan"], _glyph_bolt, size=64)
-            )
-        self._img_refs.append(self._app_icon)
-        self.root.iconphoto(True, self._app_icon)
-
-        # Aero glass caption on Windows 10/11 (ignored elsewhere)
-        if sys.platform == "win32":
-            try:
-                import ctypes
-
-                hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
-                for attr, rgb in ((35, 0x00F9ECD8), (34, 0x00D8B892)):
-                    value = ctypes.c_uint(rgb)
-                    ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                        hwnd, attr, ctypes.byref(value), ctypes.sizeof(value)
-                    )
-            except Exception:
-                pass
-
-        self._setup_styles()
-        self._init_variables()
-        self._build_ui()
-        self._update_estimated_size()
-
-    def _load_icon(self, name: str):
-        """Loads a PNG icon from the assets folder; returns None when unavailable."""
-        path = os.path.join(self._assets_dir, name)
-        try:
-            img = tk.PhotoImage(file=path)
-        except tk.TclError:
-            return None
-        self._img_refs.append(img)
-        return img
-
-    def _setup_styles(self):
-        """Configures modern dark ttk widget styling."""
-        self.root.configure(bg=self.colors["bg"])
-        self.root.option_add("*TCombobox*Listbox.font", ("Segoe UI", 11))
-        style = ttk.Style(self.root)
-        style.theme_use("clam")
-
-        style.configure("TFrame", background=self.colors["bg"])
-        style.configure("Card.TFrame", background=self.colors["card"])
-        style.configure(
-            "Vertical.TScrollbar",
-            background=self.colors["card_alt"],
-            troughcolor=self.colors["bg"],
-            bordercolor=self.colors["border"],
-            arrowcolor=self.colors["fg_muted"],
-            lightcolor=self.colors["card"],
-            darkcolor=self.colors["border"],
-        )
-
-        style.configure(
-            "TLabel",
-            background=self.colors["card"],
-            foreground=self.colors["fg"],
-            font=("Segoe UI", 12),
-        )
-        style.configure(
-            "Muted.TLabel",
-            background=self.colors["card"],
-            foreground=self.colors["fg_muted"],
-            font=("Segoe UI", 11),
-        )
-        style.configure(
-            "TCheckbutton",
-            background=self.colors["card"],
-            foreground=self.colors["fg"],
-            font=("Segoe UI", 11),
-            focuscolor=self.colors["card"],
-        )
-        style.map(
-            "TCheckbutton",
-            background=[("active", self.colors["card"])],
-            foreground=[("active", self.colors["cyan"])],
-        )
-        style.configure(
-            "TRadiobutton",
-            background=self.colors["card"],
-            foreground=self.colors["fg"],
-            font=("Segoe UI", 11, "bold"),
-            focuscolor=self.colors["card"],
-        )
-        style.map(
-            "TRadiobutton",
-            background=[("active", self.colors["card"])],
-            foreground=[("active", self.colors["cyan"])],
-        )
-        style.configure(
-            "TCombobox",
-            fieldbackground=self.colors["input_bg"],
-            background=self.colors["border"],
-            foreground=self.colors["fg"],
-            arrowcolor=self.colors["cyan"],
-            bordercolor=self.colors["border"],
-            lightcolor=self.colors["border"],
-            darkcolor=self.colors["border"],
-            padding=5,
-        )
-        style.map(
-            "TCombobox",
-            fieldbackground=[("readonly", self.colors["input_bg"])],
-            selectbackground=[("readonly", self.colors["indigo"])],
-            selectforeground=[("readonly", self.colors["fg"])],
-        )
-
-    def _init_variables(self):
-        """Initializes Tkinter state variables."""
-        default_dir = os.path.join(os.path.expanduser("~"), "BulkRandomFiles")
-        self.output_dir_var = tk.StringVar(value=default_dir)
-
-        self.file_count_var = tk.StringVar(value="1000")
-        self.size_mode_var = tk.StringVar(value="fixed")
-        self.fixed_size_var = tk.StringVar(value="512")
-        self.min_size_var = tk.StringVar(value="10")
-        self.max_size_var = tk.StringVar(value="1024")
-        self.size_unit_var = tk.StringVar(value="KB")
-        self.estimated_total_var = tk.StringVar(value="~500.00 MB")
-
-        self.preset_extensions = {
-            ".bin": tk.BooleanVar(value=True),
-            ".txt": tk.BooleanVar(value=True),
-            ".json": tk.BooleanVar(value=False),
-            ".csv": tk.BooleanVar(value=False),
-            ".log": tk.BooleanVar(value=False),
-            ".dat": tk.BooleanVar(value=False),
-            ".xml": tk.BooleanVar(value=False),
-        }
-        self.custom_ext_var = tk.StringVar(value="")
-
-        self.naming_pattern_var = tk.StringVar(value="Prefix + index (file_0001)")
-        self.file_prefix_var = tk.StringVar(value="rand_file")
-        self.subfolder_split_var = tk.BooleanVar(value=True)
-        self.files_per_folder_var = tk.StringVar(value="1000")
-        default_threads = str(min(32, (os.cpu_count() or 4) * 2))
-        self.thread_count_var = tk.StringVar(value=default_threads)
-
-        self.random_mode_var = tk.StringVar(
-            value="Random bytes (secure, realistic data)"
-        )
-
-        # Live Telemetry Variables
-        self.status_text_var = tk.StringVar(value="Engine idle — ready to generate.")
-        self.stat_files_var = tk.StringVar(value="0 / 0")
-        self.stat_data_var = tk.StringVar(value="0.00 MB")
-        self.stat_speed_var = tk.StringVar(value="0.0 MB/s")
-        self.stat_time_var = tk.StringVar(value="0.0s")
-
-        for var in (
-            self.file_count_var,
-            self.size_mode_var,
-            self.fixed_size_var,
-            self.min_size_var,
-            self.max_size_var,
-            self.size_unit_var,
-        ):
-            var.trace_add("write", lambda *_: self._update_estimated_size())
-
-    def _create_entry(self, parent, textvariable, width=14) -> tk.Entry:
-        """Creates a recessed white entry with a blue Aero focus glow."""
-        entry = tk.Entry(
-            parent,
-            textvariable=textvariable,
-            width=width,
-            bg=self.colors["input_bg"],
-            fg=self.colors["fg"],
-            insertbackground=self.colors["cyan"],
-            relief="flat",
-            highlightthickness=1,
-            highlightbackground=self.colors["border"],
-            highlightcolor=self.colors["cyan"],
-            font=("Segoe UI", 12),
-        )
-        entry.bind("<FocusIn>", lambda e: entry.configure(highlightthickness=2))
-        entry.bind("<FocusOut>", lambda e: entry.configure(highlightthickness=1))
-        return entry
-
-    def _create_section_header(self, parent, title: str, accent: str, icon=None):
-        """Builds a clean section header with icon, title, and a small accent stripe."""
-        bar = tk.Frame(parent, bg=self.colors["card"])
-        bar.pack(fill="x", pady=(0, 12))
-
-        if icon is not None:
-            tk.Label(bar, image=icon, bg=self.colors["card"]).pack(
-                side="left", padx=(0, 10)
-            )
-
-        tk.Label(
-            bar,
-            text=title,
-            bg=self.colors["card"],
-            fg=self.colors["fg"],
-            font=("Segoe UI", 15, "bold"),
-        ).pack(side="left")
-
-        tk.Frame(bar, bg=accent, width=46, height=3).pack(
-            side="left", padx=(12, 0), pady=(7, 0)
-        )
-
-    def _apply_preset(self, count: str, size: str, unit: str):
-        """Applies one-click workload presets."""
-        self.size_mode_var.set("fixed")
-        self._toggle_size_inputs()
-        self.file_count_var.set(count)
-        self.fixed_size_var.set(size)
-        self.size_unit_var.set(unit)
-
-    def _build_ui(self):
-        """Builds the scrollable, responsive, luxurious obsidian interface."""
-        wrapper = tk.Frame(self.root, bg=self.colors["bg"])
-        wrapper.pack(fill="both", expand=True)
-
-        self.canvas = tk.Canvas(
-            wrapper, bg=self.colors["bg"], highlightthickness=0, bd=0
-        )
-        self.scrollbar = ttk.Scrollbar(
-            wrapper, orient="vertical", command=self.canvas.yview
-        )
-        self.canvas.configure(yscrollcommand=self.scrollbar.set)
-
-        self.scrollbar.pack(side="right", fill="y")
-        self.canvas.pack(side="left", fill="both", expand=True)
-
-        self.main_container = tk.Frame(self.canvas, bg=self.colors["bg"], padx=20, pady=18)
-        self.canvas_window = self.canvas.create_window(
-            (0, 0), window=self.main_container, anchor="nw"
-        )
-
-        # Mousewheel scrolling
-        def _on_mousewheel(event):
-            bbox = self.canvas.bbox("all")
-            if bbox and bbox[3] > self.canvas.winfo_height():
-                delta = -1 * (event.delta // 120) if event.delta else 0
-                self.canvas.yview_scroll(delta, "units")
-
-        self.canvas.bind_all("<MouseWheel>", _on_mousewheel)
-        self.canvas.bind_all(
-            "<Button-4>",
-            lambda e: self.canvas.yview_scroll(-1, "units")
-            if self.canvas.bbox("all")[3] > self.canvas.winfo_height()
-            else None,
-        )
-        self.canvas.bind_all(
-            "<Button-5>",
-            lambda e: self.canvas.yview_scroll(1, "units")
-            if self.canvas.bbox("all")[3] > self.canvas.winfo_height()
-            else None,
-        )
-
-        # =====================================================================
-        # HERO GLASS BAND (Windows 7 Explorer style)
-        # =====================================================================
-        self._band_h = 138
-        self.hero = tk.Canvas(
-            self.main_container,
-            bg=self.colors["bg"],
-            highlightthickness=0,
-            bd=0,
-            height=self._band_h,
-        )
-        self.hero.pack(fill="x", pady=(0, 16))
-
-        self._hero_bolt = self._load_icon("hero_bolt.png")
-        if self._hero_bolt is None:
-            self._hero_bolt = tk.PhotoImage(
-                data=_render_icon_data(self.colors["cyan"], _glyph_bolt, size=32)
-            )
-            self._img_refs.append(self._hero_bolt)
-
-        preset_specs = [
-            (
-                "10 000 \u00d7 512 KB", "10000", "512", "KB",
-                self.colors["cyan"], "preset_bolt.png",
-            ),
-            (
-                "100 \u00d7 100 MB", "100", "100", "MB",
-                self.colors["indigo"], "preset_box.png",
-            ),
-            (
-                "1 \u00d7 10 GB stress", "1", "10", "GB",
-                self.colors["purple"], "preset_flame.png",
-            ),
-        ]
-        self._preset_btns = []
-        for label, cnt, sz, un, accent_c, icon_name in preset_specs:
-            self._preset_btns.append(
-                ForgeButton(
-                    self.hero,
-                    label,
-                    command=lambda c=cnt, s=sz, u=un: self._apply_preset(c, s, u),
-                    icon=self._load_icon(icon_name),
-                    bg_outer="#bdd9f1",
-                    face=("#fdfeff", "#d5e9f9"),
-                    face_hover=("#ffffff", "#c3e0f7"),
-                    text_color=accent_c,
-                    edge=self.colors["border"],
-                    font=("Segoe UI", 10, "bold"),
-                    radius=9,
-                    pad_x=12,
-                    pad_y=7,
-                )
-            )
-
-        self.hero.bind("<Configure>", lambda e: self._redraw_hero())
-        self._redraw_hero()
-
-        # =====================================================================
-        # RESPONSIVE CARDS CONTAINER
-        # =====================================================================
-        self.cards_grid = tk.Frame(self.main_container, bg=self.colors["bg"])
-        self.cards_grid.pack(fill="both", expand=True)
-
-        # ---------------------------------------------------------------------
-        # CARD 1: DESTINATION & SCALE
-        # ---------------------------------------------------------------------
-        self.card_dest = RoundedCard(
-            self.cards_grid,
-            self.colors["bg"],
-            self.colors["card"],
-            self.colors["border"],
-            self.colors["cyan"],
-        )
-        c1 = self.card_dest.inner
-        self._create_section_header(
-            c1,
-            "Where & how much",
-            self.colors["cyan"],
-            icon=self._section_icons["dest"],
-        )
-
-        dir_row = tk.Frame(c1, bg=self.colors["card"])
-        dir_row.pack(fill="x", pady=(0, 12))
-        dir_row.columnconfigure(1, weight=1)
-
-        ttk.Label(dir_row, text="Save location:").grid(
-            row=0, column=0, sticky="w", padx=(0, 8)
-        )
-        dir_entry = self._create_entry(dir_row, self.output_dir_var)
-        dir_entry.grid(row=0, column=1, sticky="ew", ipady=5, padx=(0, 8))
-
-        browse_btn = ForgeButton(
-            dir_row,
-            "Browse",
-            command=self._browse_folder,
-            icon=self._load_icon("btn_browse.png"),
-            bg_outer=self.colors["card"],
-            face=("#fdfeff", "#d5e9f9"),
-            face_hover=("#ffffff", "#c3e0f7"),
-            text_color=self.colors["cyan"],
-            edge=self.colors["border"],
-            font=("Segoe UI", 11, "bold"),
-            radius=8,
-            pad_x=12,
-            pad_y=7,
-        )
-        browse_btn.grid(row=0, column=2, sticky="e")
-
-        self.count_mode_frame = tk.Frame(c1, bg=self.colors["card"])
-        self.count_mode_frame.pack(fill="x", pady=(0, 12))
-
-        self.count_sub = tk.Frame(self.count_mode_frame, bg=self.colors["card"])
-        ttk.Label(self.count_sub, text="How many files:").pack(side="left", padx=(0, 8))
-        self._create_entry(self.count_sub, self.file_count_var, width=11).pack(
-            side="left", ipady=4
-        )
-
-        self.mode_sub = tk.Frame(self.count_mode_frame, bg=self.colors["card"])
-        ttk.Radiobutton(
-            self.mode_sub,
-            text="Fixed Size",
-            variable=self.size_mode_var,
-            value="fixed",
-            command=self._toggle_size_inputs,
-        ).pack(side="left", padx=(0, 12))
-        ttk.Radiobutton(
-            self.mode_sub,
-            text="Random Range",
-            variable=self.size_mode_var,
-            value="range",
-            command=self._toggle_size_inputs,
-        ).pack(side="left")
-
-        self.size_est_frame = tk.Frame(c1, bg=self.colors["card"])
-        self.size_est_frame.pack(fill="x")
-
-        self.size_controls_sub = tk.Frame(self.size_est_frame, bg=self.colors["card"])
-        self.size_inputs_frame = tk.Frame(self.size_controls_sub, bg=self.colors["card"])
-        self.size_inputs_frame.pack(side="left")
-
-        self.unit_combo = ttk.Combobox(
-            self.size_controls_sub,
-            textvariable=self.size_unit_var,
-            values=["Bytes", "KB", "MB", "GB"],
-            state="readonly",
-            width=7,
-            font=("Segoe UI", 11, "bold"),
-        )
-        self.unit_combo.pack(side="left", padx=(8, 0), ipady=2)
-
-        self.est_pill = tk.Frame(
-            self.size_est_frame,
-            bg=self.colors["card_alt"],
-            highlightbackground=self.colors["emerald"],
-            highlightthickness=1,
-            padx=14,
-            pady=7,
-        )
-        tk.Label(
-            self.est_pill,
-            text="Total size: ",
-            bg=self.colors["card_alt"],
-            fg=self.colors["fg_muted"],
-            font=("Segoe UI", 10, "bold"),
-        ).pack(side="left")
-        tk.Label(
-            self.est_pill,
-            textvariable=self.estimated_total_var,
-            bg=self.colors["card_alt"],
-            fg=self.colors["emerald"],
-            font=("Segoe UI", 11, "bold"),
-        ).pack(side="left")
-
-        self._toggle_size_inputs()
-
-        # ---------------------------------------------------------------------
-        # CARD 2: FILE TYPES & EXTENSIONS
-        # ---------------------------------------------------------------------
-        self.card_types = RoundedCard(
-            self.cards_grid,
-            self.colors["bg"],
-            self.colors["card"],
-            self.colors["border"],
-            self.colors["indigo"],
-        )
-        c2 = self.card_types.inner
-        self._create_section_header(
-            c2,
-            "File types",
-            self.colors["indigo"],
-            icon=self._section_icons["types"],
-        )
-
-        self.ext_pills_frame = tk.Frame(c2, bg=self.colors["card"])
-        self.ext_pills_frame.pack(fill="x", pady=(0, 12))
-        self._ext_buttons = {}
-
-        for ext in self.preset_extensions:
-            btn = tk.Button(
-                self.ext_pills_frame,
-                text=ext,
-                relief="flat",
-                padx=14,
-                pady=8,
-                cursor="hand2",
-                font=("Segoe UI", 11, "bold"),
-                command=lambda e=ext: self._toggle_ext_pill(e),
-            )
-            self._ext_buttons[ext] = btn
-            self._sync_ext_pill_style(ext)
-
-        custom_row = tk.Frame(c2, bg=self.colors["card"])
-        custom_row.pack(fill="x")
-        custom_row.columnconfigure(1, weight=1)
-
-        ttk.Label(custom_row, text="Extra types:").grid(
-            row=0, column=0, sticky="w", padx=(0, 8)
-        )
-        self._create_entry(custom_row, self.custom_ext_var).grid(
-            row=0, column=1, sticky="ew", ipady=4
-        )
-        ttk.Label(
-            custom_row,
-            text="e.g. .iso, .tmp, .bak",
-            style="Muted.TLabel",
-        ).grid(row=0, column=2, sticky="e", padx=(8, 0))
-
-        # ---------------------------------------------------------------------
-        # CARD 3: RANDOMNESS & CONCURRENCY
-        # ---------------------------------------------------------------------
-        self.card_rand = RoundedCard(
-            self.cards_grid,
-            self.colors["bg"],
-            self.colors["card"],
-            self.colors["border"],
-            self.colors["purple"],
-        )
-        c3 = self.card_rand.inner
-        self._create_section_header(
-            c3,
-            "File contents & names",
-            self.colors["purple"],
-            icon=self._section_icons["rand"],
-        )
-
-        rand_row = tk.Frame(c3, bg=self.colors["card"])
-        rand_row.pack(fill="x", pady=(0, 12))
-        rand_row.columnconfigure(1, weight=1)
-
-        ttk.Label(rand_row, text="Contents:").grid(
-            row=0, column=0, sticky="w", padx=(0, 8)
-        )
-        random_modes = [
-            "Random bytes (secure, realistic data)",
-            "Random bytes (fast)",
-            "Readable text (letters and digits)",
-            "Fake structured data (JSON / CSV / XML)",
-            "Zero-filled (fastest disk stress)",
-            "Repeating pattern (max SSD speed)",
-        ]
-        ttk.Combobox(
-            rand_row,
-            textvariable=self.random_mode_var,
-            values=random_modes,
-            state="readonly",
-            font=("Segoe UI", 11),
-        ).grid(row=0, column=1, sticky="ew", ipady=3)
-
-        self.naming_frame = tk.Frame(c3, bg=self.colors["card"])
-        self.naming_frame.pack(fill="x", pady=(0, 12))
-
-        self.pattern_sub = tk.Frame(self.naming_frame, bg=self.colors["card"])
-        self.pattern_sub.columnconfigure(1, weight=1)
-        ttk.Label(self.pattern_sub, text="Naming:").grid(
-            row=0, column=0, sticky="w", padx=(0, 8)
-        )
-        ttk.Combobox(
-            self.pattern_sub,
-            textvariable=self.naming_pattern_var,
-            values=[
-                "Prefix + index (file_0001)",
-                "Unique ID (UUIDv4)",
-                "Random name",
-                "Date + index",
-            ],
-            state="readonly",
-            font=("Segoe UI", 11),
-        ).grid(row=0, column=1, sticky="ew", ipady=3)
-
-        self.prefix_sub = tk.Frame(self.naming_frame, bg=self.colors["card"])
-        self.prefix_sub.columnconfigure(1, weight=1)
-        ttk.Label(self.prefix_sub, text="Prefix:").grid(
-            row=0, column=0, sticky="w", padx=(0, 6)
-        )
-        self._create_entry(self.prefix_sub, self.file_prefix_var, width=11).grid(
-            row=0, column=1, sticky="ew", ipady=4
-        )
-
-        self.tuning_frame = tk.Frame(c3, bg=self.colors["card"])
-        self.tuning_frame.pack(fill="x")
-
-        self.folder_sub = tk.Frame(self.tuning_frame, bg=self.colors["card"])
-        ttk.Checkbutton(
-            self.folder_sub,
-            text="Split into subfolders",
-            variable=self.subfolder_split_var,
-        ).pack(side="left")
-        ttk.Label(self.folder_sub, text="Max:").pack(side="left", padx=(8, 4))
-        self._create_entry(
-            self.folder_sub, self.files_per_folder_var, width=6
-        ).pack(side="left", ipady=3)
-
-        self.thread_sub = tk.Frame(self.tuning_frame, bg=self.colors["card"])
-        ttk.Label(self.thread_sub, text="Parallel workers:").pack(
-            side="left", padx=(0, 6)
-        )
-        self._create_entry(self.thread_sub, self.thread_count_var, width=5).pack(
-            side="left", ipady=3
-        )
-
-        # ---------------------------------------------------------------------
-        # CARD 4: EXECUTION & LIVE TELEMETRY
-        # ---------------------------------------------------------------------
-        self.card_exec = RoundedCard(
-            self.cards_grid,
-            self.colors["bg"],
-            self.colors["card"],
-            self.colors["border"],
-            self.colors["emerald"],
-        )
-        c4 = self.card_exec.inner
-        self._create_section_header(
-            c4,
-            "Start & progress",
-            self.colors["emerald"],
-            icon=self._section_icons["exec"],
-        )
-
-        self.kpi_grid = tk.Frame(c4, bg=self.colors["card"])
-        self.kpi_grid.pack(fill="x", pady=(0, 12))
-
-        self.kpi_tiles = []
-        kpis = [
-            ("Files created", self.stat_files_var, self.colors["fg"], "kpi_files.png"),
-            ("Data written", self.stat_data_var, self.colors["cyan"], "kpi_data.png"),
-            ("Speed", self.stat_speed_var, self.colors["emerald"], "kpi_speed.png"),
-            ("Elapsed", self.stat_time_var, self.colors["purple"], "kpi_time.png"),
-        ]
-        for caption, var, val_color, icon_name in kpis:
-            tile = tk.Frame(
-                self.kpi_grid,
-                bg=self.colors["card_alt"],
-                highlightbackground=self.colors["border"],
-                highlightthickness=1,
-                padx=12,
-                pady=10,
-            )
-            cap_row = tk.Frame(tile, bg=self.colors["card_alt"])
-            cap_row.pack(anchor="w")
-            cap_icon = self._load_icon(icon_name)
-            if cap_icon is not None:
-                tk.Label(cap_row, image=cap_icon, bg=self.colors["card_alt"]).pack(
-                    side="left", padx=(0, 6)
-                )
-            tk.Label(
-                cap_row,
-                text=caption,
-                bg=self.colors["card_alt"],
-                fg=self.colors["fg_muted"],
-                font=("Segoe UI", 9, "bold"),
-            ).pack(side="left")
-            tk.Label(
-                tile,
-                textvariable=var,
-                bg=self.colors["card_alt"],
-                fg=val_color,
-                font=("Segoe UI", 17, "bold"),
-            ).pack(anchor="w", pady=(2, 0))
-            self.kpi_tiles.append(tile)
-
-        self.sparkline = ThroughputSparkline(
-            c4,
-            bg_card=self.colors["input_bg"],
-            line_color=self.colors["cyan"],
-            fill_color=self.colors["spark_fill"],
-            border_color=self.colors["border"],
-        )
-        self.sparkline.pack(fill="x", pady=(0, 12))
-
-        self.progress_bar = NeonProgressBar(
-            c4,
-            bg_card=self.colors["card"],
-            trough=self.colors["card_alt"],
-            fill_primary=self.colors["emerald"],
-            fill_glow=self.colors["emerald_glow"],
-        )
-        self.progress_bar.pack(fill="x", pady=(0, 8))
-
-        self.status_lbl = tk.Label(
-            c4,
-            textvariable=self.status_text_var,
-            bg=self.colors["card"],
-            fg=self.colors["fg_muted"],
-            font=("Segoe UI", 11, "bold"),
-            anchor="w",
-        )
-        self.status_lbl.pack(fill="x", pady=(0, 14))
-
-        self.btn_grid = tk.Frame(c4, bg=self.colors["card"])
-        self.btn_grid.pack(fill="x")
-
-        self.start_btn = ForgeButton(
-            self.btn_grid,
-            "Generate files",
-            command=self._start_generation,
-            icon=self._load_icon("btn_play.png"),
-            icon_disabled=self._load_icon("btn_play_disabled.png"),
-            bg_outer=self.colors["card"],
-            face=("#8fe3a5", "#2f9e4d"),
-            face_hover=("#9cecb1", "#3bb05c"),
-            text_color="#ffffff",
-            edge="#1d7a38",
-            font=("Segoe UI", 12, "bold"),
-            pad_x=18,
-            pad_y=10,
-        )
-
-        self.stop_btn = ForgeButton(
-            self.btn_grid,
-            "Stop",
-            command=self._stop_generation,
-            icon=self._load_icon("btn_stop.png"),
-            icon_disabled=self._load_icon("btn_stop_disabled.png"),
-            bg_outer=self.colors["card"],
-            face=("#f0938a", "#cf4030"),
-            face_hover=("#f5a49b", "#e04c3a"),
-            text_color="#ffffff",
-            edge="#a52c1e",
-            font=("Segoe UI", 12, "bold"),
-            pad_x=16,
-            pad_y=10,
-        )
-        self.stop_btn.set_enabled(False)
-
-        self.open_dir_btn = ForgeButton(
-            self.btn_grid,
-            "Open Folder",
-            command=self._open_output_folder,
-            icon=self._load_icon("btn_folder.png"),
-            bg_outer=self.colors["card"],
-            face=("#fdfeff", "#d3e6f7"),
-            face_hover=("#ffffff", "#c2ddf5"),
-            text_color=self.colors["fg"],
-            edge=self.colors["border"],
-            font=("Segoe UI", 11, "bold"),
-            pad_x=14,
-            pad_y=8,
-        )
-
-        # Responsive Resize Hooks
-        self.canvas.bind("<Configure>", self._on_viewport_resize)
-        self.main_container.bind(
-            "<Configure>",
-            lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")),
-        )
-
-    def _toggle_ext_pill(self, ext: str):
-        """Toggles extension pill state and updates neon styling."""
-        var = self.preset_extensions[ext]
-        var.set(not var.get())
-        self._sync_ext_pill_style(ext)
-
-    def _sync_ext_pill_style(self, ext: str):
-        """Applies glowing neon pill styling when active."""
-        active = self.preset_extensions[ext].get()
-        btn = self._ext_buttons[ext]
-        if active:
-            btn.config(
-                bg=self.colors["indigo"],
-                fg="#ffffff",
-                highlightthickness=1,
-                highlightbackground=self.colors["cyan"],
-                activebackground=self.colors["indigo_hover"],
-                activeforeground="#ffffff",
-            )
+        self.btn_browse = GlassButton(
+            self, "Browse...", size=(110, 30),
+            icon=icon_surface("btn_browse.png", 18))
+        self.btn_browse.on_click = self._browse_folder
+        self.btn_open = GlassButton(
+            self, "Open", size=(80, 30),
+            icon=icon_surface("btn_folder.png", 18))
+        self.btn_open.on_click = self._open_output_folder
+
+        self.preset_btns = []
+        for label, cnt, sz, un, icon_name in PRESET_BUTTONS:
+            btn = GlassButton(self, label, size=(170, 32),
+                              icon=icon_surface(icon_name, 18))
+            btn.on_click = (
+                lambda c=cnt, s=sz, u=un: self._apply_preset(c, s, u))
+            self.preset_btns.append(btn)
+
+        self.entry_dir = TextEntry(self, self.output_dir, width=440)
+        self.entry_count = TextEntry(self, self.file_count, width=120,
+                                     numeric=True)
+        self.entry_fixed = TextEntry(self, self.fixed_size, width=100,
+                                     numeric=True)
+        self.entry_min = TextEntry(self, self.min_size, width=90,
+                                   numeric=True)
+        self.entry_max = TextEntry(self, self.max_size, width=90,
+                                   numeric=True)
+        self.entry_custom_ext = TextEntry(self, self.custom_ext, width=200)
+        self.entry_prefix = TextEntry(self, self.file_prefix, width=160)
+        self.entry_per_folder = TextEntry(self, self.files_per_folder,
+                                          width=90, numeric=True)
+        self.entry_threads = TextEntry(self, self.thread_count, width=90,
+                                       numeric=True)
+
+        self.drop_unit = Dropdown(self, list(UNITS), index=1, width=90,
+                                  on_change=self._on_unit_change)
+        self.drop_mode = Dropdown(self, list(RANDOM_MODES), width=430)
+        self.drop_naming = Dropdown(self, list(NAMING_PATTERNS), width=260)
+
+        self.ext_pills = []
+        for ext in PRESET_EXTENSIONS:
+            pill = TogglePill(self, ext, self.preset_ext_checked[ext])
+            self.ext_pills.append(pill)
+
+        self.chk_subfolder = Checkbox(self, "Split into subfolders",
+                                      self.subfolder_split)
+
+        self.btn_start = GlassButton(
+            self, "▶ Generate files", size=(220, 42), kind="green",
+            icon=icon_surface("btn_play.png", 22),
+            icon_disabled=icon_surface("btn_play_disabled.png", 22),
+            text_size=17)
+        self.btn_start.on_click = self._start_generation
+        self.btn_stop = GlassButton(
+            self, "■ Stop", size=(140, 42), kind="red",
+            icon=icon_surface("btn_stop.png", 22),
+            icon_disabled=icon_surface("btn_stop_disabled.png", 22),
+            text_size=17)
+        self.btn_stop.on_click = self._stop_generation
+        self.btn_stop.set_enabled(False)
+
+        self.progress_bar = ProgressBar(self, width=420, height=26)
+        self.sparkline = Sparkline(self, width=200, height=48)
+
+        self.radio_fixed_pos = pygame.Rect(0, 0, 16, 16)
+        self.radio_random_pos = pygame.Rect(0, 0, 16, 16)
+
+    # ------------------------------------------------------------------ #
+    # Layout                                                              #
+    # ------------------------------------------------------------------ #
+
+    def layout(self):
+        w = self.W
+        self.wide = w >= 1060
+        content_w = min(self.CONTENT_W, w - self.PAD * 2)
+        x0 = (w - content_w) // 2
+        self.x0 = x0
+        self.content_w = content_w
+
+        y = 24
+        self.hero_rect = pygame.Rect(0, 0, w, 142)
+        bolt_x = x0
+        self.title_pos = (x0 + 54, 30)
+        self.subtitle_pos = (x0 + 54, 68)
+        presets_y = 100
+        self.presets_label_pos = (x0 + 2, presets_y + 8)
+        px = x0 + 130
+        for btn in self.preset_btns:
+            btn.rect = pygame.Rect(px, presets_y, btn.size[0], btn.size[1])
+            px += btn.size[0] + 12
+
+        y = 142 + 22
+
+        def card(x, y, cw, ch):
+            return pygame.Rect(x, y, cw, ch)
+
+        ch1, ch2, ch3, ch4 = 300, 340, 340, 340
+        if self.wide:
+            col_w = (content_w - 20) // 2
+            self.card_dest = card(x0, y, col_w, ch1)
+            self.card_types = card(x0 + col_w + 20, y, col_w, ch1)
+            y2 = y + ch1 + 20
+            self.card_content = card(x0, y2, col_w, ch2)
+            self.card_exec = card(x0 + col_w + 20, y2, col_w, ch4)
         else:
-            btn.config(
-                bg=self.colors["input_bg"],
-                fg=self.colors["fg_muted"],
-                highlightthickness=1,
-                highlightbackground=self.colors["border"],
-                activebackground=self.colors["card_alt"],
-                activeforeground=self.colors["fg"],
-            )
+            self.card_dest = card(x0, y, content_w, ch1)
+            self.card_types = card(x0, y + ch1 + 20, content_w, 220)
+            self.card_content = card(x0, y + ch1 + 240, content_w, ch3)
+            self.card_exec = card(x0, y + ch1 + ch3 + 260, content_w, ch4)
 
-    def _reflow_extension_pills(self, avail_width: int):
-        """Dynamically wraps extension pills into rows based on available card width."""
-        for btn in self._ext_buttons.values():
-            btn.grid_forget()
+        c = self.card_dest
+        self.lbl_dir_pos = (c.x + 24, c.y + 48)
+        self.entry_dir.rect = pygame.Rect(c.x + 24, c.y + 70, c.w - 270, 30)
+        self.btn_browse.rect = pygame.Rect(self.entry_dir.rect.right + 10,
+                                           c.y + 70, 110, 30)
+        self.btn_open.rect = pygame.Rect(self.btn_browse.rect.right + 10,
+                                         c.y + 70, 80, 30)
+        self.lbl_count_pos = (c.x + 24, c.y + 122)
+        self.entry_count.rect = pygame.Rect(c.x + 24, c.y + 144, 120, 30)
+        self.lbl_size_pos = (c.x + 190, c.y + 122)
+        self.radio_fixed_pos.topleft = (c.x + 190, c.y + 148)
+        self.radio_random_pos.topleft = (c.x + 330, c.y + 148)
+        self.entry_fixed.rect = pygame.Rect(c.x + 190, c.y + 172, 100, 30)
+        self.drop_unit.rect = pygame.Rect(c.x + 300, c.y + 172, 90, 30)
+        self.entry_min.rect = pygame.Rect(c.x + 396, c.y + 172, 90, 30)
+        self.entry_max.rect = pygame.Rect(c.x + 492, c.y + 172, 90, 30)
+        self.lbl_total_pos = (c.x + 24, c.y + 226)
+        self.est_size_pos = (c.x + 130, c.y + 226)
 
-        cols = max(3, min(7, (avail_width - 40) // 96))
-        for i in range(cols):
-            self.ext_pills_frame.columnconfigure(i, weight=1)
+        c = self.card_types
+        pill_x = c.x + 24
+        pill_y = c.y + 52
+        for pill in self.ext_pills:
+            pill.rect = pygame.Rect(pill_x, pill_y, 84, 30)
+            pill_x += 94
+            if pill_x + 84 > c.right - 24:
+                pill_x = c.x + 24
+                pill_y += 38
+        self.lbl_custom_pos = (c.x + 24, pill_y + 44)
+        self.entry_custom_ext.rect = pygame.Rect(c.x + 130, pill_y + 40, 200,
+                                                 30)
+        self.custom_hint_pos = (c.x + 340, pill_y + 46)
 
-        for idx, ext in enumerate(self.preset_extensions):
-            r, c = divmod(idx, cols)
-            self._ext_buttons[ext].grid(
-                row=r, column=c, sticky="ew", padx=3, pady=3
-            )
+        c = self.card_content
+        self.lbl_mode_pos = (c.x + 24, c.y + 46)
+        self.drop_mode.rect = pygame.Rect(c.x + 24, c.y + 68, 430, 30)
+        self.lbl_naming_pos = (c.x + 24, c.y + 116)
+        self.drop_naming.rect = pygame.Rect(c.x + 24, c.y + 138, 430, 30)
+        self.lbl_prefix_pos = (c.x + 24, c.y + 196)
+        self.entry_prefix.rect = pygame.Rect(c.x + 24, c.y + 218, 160, 30)
+        self.lbl_threads_pos = (c.x + 220, c.y + 196)
+        self.entry_threads.rect = pygame.Rect(c.x + 220, c.y + 218, 90, 30)
+        self.lbl_per_folder_pos = (c.x + 350, c.y + 198)
+        self.entry_per_folder.rect = pygame.Rect(c.x + 350, c.y + 218, 90, 30)
+        self.chk_subfolder.rect = pygame.Rect(c.x + 24, c.y + 278, 240, 26)
 
-    def _redraw_hero(self):
-        """Paints the glass band, hero text, and preset buttons."""
-        c = self.hero
-        w = c.winfo_width()
-        if w < 40:
-            return
-        band_h = self._band_h
-        body_h = band_h - 4
-        c.delete("all")
-        for y, col in enumerate(_band_row_colors(body_h)):
-            c.create_rectangle(0, y, w, y + 1, fill=col, outline="")
-        bgc = self.colors["bg"]
-        for i, t in enumerate((0.18, 0.08, 0.03)):
-            c.create_rectangle(
-                0, body_h + i, w, body_h + i + 1,
-                fill=_mix_hex(bgc, "#33608c", t), outline=""
-            )
-        c.create_rectangle(0, 0, w - 1, body_h - 1, outline="#8fb4d6", width=1)
-        c.create_line(1, 1, w - 2, 1, fill="#ffffff")
-
-        tx = 68 if self._hero_bolt is not None else 24
-        if self._hero_bolt is not None:
-            c.create_image(26, 34, image=self._hero_bolt, anchor="w")
-        c.create_text(
-            tx, 36,
-            text="Bulk File Forge",
-            anchor="w",
-            fill=self.colors["fg"],
-            font=("Segoe UI", 26, "bold"),
-        )
-        self._subtitle_id = c.create_text(
-            tx, 76,
-            text="Generate thousands of test files in seconds \u2014 pick a folder, set a size, press Start.",
-            anchor="w",
-            fill=self.colors["fg_muted"],
-            font=("Segoe UI", 11),
-            width=max(260, w - 60),
-        )
-        c.create_text(
-            tx, 112,
-            text="Quick presets:",
-            anchor="w",
-            fill=self.colors["fg_muted"],
-            font=("Segoe UI", 10, "bold"),
-        )
-        label_w = tkfont.Font(font=("Segoe UI", 10, "bold")).measure("Quick presets:")
-        x = tx + label_w + 14
-        for btn in self._preset_btns:
-            c.create_window((x, 112), window=btn, anchor="w")
-            x += btn._req_w + 8
-
-    def _on_viewport_resize(self, event):
-        """
-        True multi-breakpoint responsive layout engine:
-        - 'wide'   (>= 1060px): 2-column dashboard, horizontal hero, 4-col KPIs
-        - 'medium' (620..1059px): 1-column cards, horizontal inner rows, 4-col KPIs
-        - 'compact' (< 620px): stacked hero, stacked form rows, 2x2 KPI grid, stacked buttons
-        """
-        w = event.width
-        self.canvas.itemconfig(self.canvas_window, width=w)
-
-        if w >= 1060:
-            mode = "wide"
-            card_w = (w - 58) // 2
-        elif w >= 620:
-            mode = "medium"
-            card_w = w - 40
+        c = self.card_exec
+        self.btn_start.rect = pygame.Rect(c.x + 24, c.y + 46, 220, 42)
+        self.btn_stop.rect = pygame.Rect(c.x + 260, c.y + 46, 140, 42)
+        self.progress_bar.rect = pygame.Rect(c.x + 24, c.y + 106, 380, 26)
+        self.status_pos = (c.x + 24, c.y + 140)
+        kpi_y = c.y + 176
+        kx = c.x + 24
+        self.kpi_rects = []
+        for key in ("files", "data", "speed", "time"):
+            rect = pygame.Rect(kx, kpi_y, 136, 92)
+            self.kpi_rects.append((key, rect))
+            kx += 142
+        if self.wide:
+            self.sparkline.rect = pygame.Rect(c.x + 420, c.y + 98, 166, 44)
         else:
-            mode = "compact"
-            card_w = w - 40
+            self.sparkline.rect = pygame.Rect(c.right - 224, c.y + 106, 200,
+                                              48)
 
-        self._reflow_extension_pills(card_w)
-        self.hero.itemconfigure(self._subtitle_id, width=max(260, w - 60))
-        if mode == self._layout_mode:
-            return
-        self._layout_mode = mode
+        self.content_h = max(self.card_content.bottom,
+                             self.card_exec.bottom,
+                             self.card_types.bottom,
+                             self.card_dest.bottom) + 24
+        self.scroll = max(0, min(self.scroll,
+                                 max(0, self.content_h - self.H + 10)))
+        self._band_cache.clear()
+        self._bg_cache.clear()
+        self.bg = None
+        self.band = None
 
-        # 2. Main Cards Grid Reflow
-        for card in (self.card_dest, self.card_types, self.card_rand, self.card_exec):
-            card.grid_forget()
-
-        if mode == "wide":
-            self.cards_grid.columnconfigure(0, weight=1, uniform="dash")
-            self.cards_grid.columnconfigure(1, weight=1, uniform="dash")
-            self.card_dest.grid(row=0, column=0, sticky="nsew", padx=(0, 10), pady=(0, 16))
-            self.card_types.grid(row=0, column=1, sticky="nsew", padx=(10, 0), pady=(0, 16))
-            self.card_rand.grid(row=1, column=0, sticky="nsew", padx=(0, 10), pady=(0, 16))
-            self.card_exec.grid(row=1, column=1, sticky="nsew", padx=(10, 0), pady=(0, 16))
-        else:
-            self.cards_grid.columnconfigure(0, weight=1, uniform="dash")
-            self.cards_grid.columnconfigure(1, weight=0, uniform="")
-            self.card_dest.grid(row=0, column=0, sticky="ew", pady=(0, 14))
-            self.card_types.grid(row=1, column=0, sticky="ew", pady=(0, 14))
-            self.card_rand.grid(row=2, column=0, sticky="ew", pady=(0, 14))
-            self.card_exec.grid(row=3, column=0, sticky="ew", pady=(0, 14))
-
-        # 3. Inner Form Rows Reflow
-        self.count_sub.pack_forget()
-        self.mode_sub.pack_forget()
-        self.size_controls_sub.pack_forget()
-        self.est_pill.pack_forget()
-        self.pattern_sub.pack_forget()
-        self.prefix_sub.pack_forget()
-        self.folder_sub.pack_forget()
-        self.thread_sub.pack_forget()
-
-        if mode == "compact":
-            self.count_sub.pack(fill="x", pady=(0, 8))
-            self.mode_sub.pack(fill="x")
-            self.size_controls_sub.pack(fill="x", pady=(0, 8))
-            self.est_pill.pack(anchor="w")
-
-            self.pattern_sub.pack(fill="x", pady=(0, 8))
-            self.prefix_sub.pack(fill="x")
-            self.folder_sub.pack(fill="x", pady=(0, 8))
-            self.thread_sub.pack(fill="x")
-        else:
-            self.count_sub.pack(side="left")
-            self.mode_sub.pack(side="left", padx=(16, 0))
-            self.size_controls_sub.pack(side="left")
-            self.est_pill.pack(side="right")
-
-            self.pattern_sub.pack(side="left", fill="x", expand=True, padx=(0, 10))
-            self.prefix_sub.pack(side="right")
-            self.folder_sub.pack(side="left")
-            self.thread_sub.pack(side="right")
-
-        # 4. KPI Telemetry Tiles Reflow
-        for t in self.kpi_tiles:
-            t.grid_forget()
-        for c in range(4):
-            self.kpi_grid.columnconfigure(c, weight=0, uniform="")
-
-        if mode == "compact":
-            self.kpi_grid.columnconfigure(0, weight=1, uniform="kpi")
-            self.kpi_grid.columnconfigure(1, weight=1, uniform="kpi")
-            for idx, tile in enumerate(self.kpi_tiles):
-                r, c = divmod(idx, 2)
-                tile.grid(
-                    row=r,
-                    column=c,
-                    sticky="ew",
-                    padx=(0 if c == 0 else 5, 0 if c == 1 else 5),
-                    pady=(0, 6 if r == 0 else 0),
-                )
-        else:
-            for c in range(4):
-                self.kpi_grid.columnconfigure(c, weight=1, uniform="kpi")
-            for idx, tile in enumerate(self.kpi_tiles):
-                tile.grid(
-                    row=0,
-                    column=idx,
-                    sticky="ew",
-                    padx=(0 if idx == 0 else 5, 0 if idx == 3 else 5),
-                )
-
-        # 5. Action Buttons Reflow
-        for b in (self.start_btn, self.stop_btn, self.open_dir_btn):
-            b.grid_forget()
-        for c in range(3):
-            self.btn_grid.columnconfigure(c, weight=0)
-
-        if mode == "compact":
-            self.btn_grid.columnconfigure(0, weight=2)
-            self.btn_grid.columnconfigure(1, weight=1)
-            self.start_btn.grid(row=0, column=0, sticky="ew", padx=(0, 6), pady=(0, 6))
-            self.stop_btn.grid(row=0, column=1, sticky="ew", pady=(0, 6))
-            self.open_dir_btn.grid(row=1, column=0, columnspan=2, sticky="ew")
-        else:
-            self.btn_grid.columnconfigure(0, weight=2)
-            self.btn_grid.columnconfigure(1, weight=1)
-            self.btn_grid.columnconfigure(2, weight=1)
-            self.start_btn.grid(row=0, column=0, sticky="ew", padx=(0, 8))
-            self.stop_btn.grid(row=0, column=1, sticky="ew", padx=(0, 8))
-            self.open_dir_btn.grid(row=0, column=2, sticky="ew")
-
-    def _toggle_size_inputs(self):
-        """Switches UI inputs dynamically between Fixed Size and Random Size Range."""
-        for widget in self.size_inputs_frame.winfo_children():
-            widget.destroy()
-
-        if self.size_mode_var.get() == "fixed":
-            ttk.Label(self.size_inputs_frame, text="Size of each file:").pack(
-                side="left", padx=(0, 8)
-            )
-            self._create_entry(
-                self.size_inputs_frame, self.fixed_size_var, width=10
-            ).pack(side="left", ipady=4)
-        else:
-            ttk.Label(self.size_inputs_frame, text="Min:").pack(
-                side="left", padx=(0, 5)
-            )
-            self._create_entry(
-                self.size_inputs_frame, self.min_size_var, width=8
-            ).pack(side="left", ipady=4, padx=(0, 8))
-
-            ttk.Label(self.size_inputs_frame, text="Max:").pack(
-                side="left", padx=(0, 5)
-            )
-            self._create_entry(
-                self.size_inputs_frame, self.max_size_var, width=8
-            ).pack(side="left", ipady=4)
-
-        self._update_estimated_size()
-
-    def _get_unit_multiplier(self) -> int:
-        return {
-            "Bytes": 1,
-            "KB": 1024,
-            "MB": 1024 ** 2,
-            "GB": 1024 ** 3,
-        }.get(self.size_unit_var.get(), 1)
-
-    @staticmethod
-    def _format_bytes(num_bytes: float) -> str:
-        for unit in ("B", "KB", "MB", "GB", "TB"):
-            if abs(num_bytes) < 1024.0:
-                return f"{num_bytes:.2f} {unit}"
-            num_bytes /= 1024.0
-        return f"{num_bytes:.2f} PB"
-
-    def _update_estimated_size(self):
-        try:
-            count = int(self.file_count_var.get())
-            if count <= 0:
-                raise ValueError
-            mult = self._get_unit_multiplier()
-
-            if self.size_mode_var.get() == "fixed":
-                avg_size = float(self.fixed_size_var.get()) * mult
+    def _ensure_backgrounds(self):
+        if self.bg is None or self.bg.get_size() != (self.W, self.H):
+            key = (self.W, self.H)
+            if key in self._bg_cache:
+                self.bg = self._bg_cache[key]
             else:
-                min_s = float(self.min_size_var.get()) * mult
-                max_s = float(self.max_size_var.get()) * mult
-                avg_size = (min_s + max_s) / 2.0
+                self.bg = bg_gradient_surface(self.W, self.H)
+                self._bg_cache[key] = self.bg
+                if len(self._bg_cache) > 3:
+                    self._bg_cache.pop(next(iter(self._bg_cache)))
+        if self.band is None or self.band.get_width() != self.W:
+            key = ("band", self.W)
+            if key in self._band_cache:
+                self.band = self._band_cache[key]
+            else:
+                self.band = band_surface(self.W, 142)
+                self._band_cache[key] = self.band
 
-            if avg_size < 0:
-                raise ValueError
+    # ------------------------------------------------------------------ #
+    # Drawing                                                             #
+    # ------------------------------------------------------------------ #
 
-            self.estimated_total_var.set(f"~{self._format_bytes(count * avg_size)}")
-        except ValueError:
-            self.estimated_total_var.set("Invalid")
+    def draw(self):
+        self._ensure_backgrounds()
+        surf = self.window
+        surf.blit(self.bg, (0, 0))
+        surf.blit(self.band, (0, 0))
+
+        surf.blit(self.hero_bolt, (self.x0, 28))
+        ts = TextCache.render("⚡ Bulk File Forge", 28, True,
+                              PAL["title_dark"])
+        surf.blit(ts, self.title_pos)
+        st = TextCache.render(
+            "Generate thousands of test files in seconds — pick a folder, "
+            "set a size, press Start.", 15, False, PAL["fg_soft"])
+        surf.blit(st, self.subtitle_pos)
+        surf.blit(TextCache.render("Quick presets:", 15, True, PAL["fg"]),
+                  self.presets_label_pos)
+
+        for btn in self.preset_btns:
+            btn.draw(surf)
+
+        section_order = (
+            ("dest", "Where & how much", self.card_dest),
+            ("types", "File types", self.card_types),
+            ("content", "File contents & names", self.card_content),
+            ("exec", "Start & progress", self.card_exec),
+        )
+        for key, title, card_rect in section_order:
+            face = card_face_surface(card_rect.w, card_rect.h)
+            surf.blit(face, card_rect.topleft)
+            surf.blit(self.section_icons[key],
+                      (card_rect.x + 24, card_rect.y + 14))
+            t = TextCache.render(title, 17, True, PAL["title_dark"])
+            surf.blit(t, (card_rect.x + 54, card_rect.y + 15))
+            pygame.draw.rect(
+                surf, hexc(PAL["accent_stripe"]),
+                (card_rect.x + 24, card_rect.y + 44, 44, 4),
+                border_radius=2,
+            )
+
+        self._draw_dest_card(surf)
+        self._draw_types_card(surf)
+        self._draw_content_card(surf)
+        self._draw_exec_card(surf)
+
+        for btn in (self.btn_browse, self.btn_open, self.btn_start,
+                    self.btn_stop):
+            btn.draw(surf)
+        for entry in (self.entry_dir, self.entry_count, self.entry_fixed,
+                      self.entry_min, self.entry_max, self.entry_custom_ext,
+                      self.entry_prefix, self.entry_per_folder,
+                      self.entry_threads):
+            entry.draw(surf)
+        for dd in (self.drop_unit, self.drop_mode, self.drop_naming):
+            dd.draw(surf)
+        for pill in self.ext_pills:
+            pill.draw(surf)
+        self.chk_subfolder.draw(surf)
+        self.progress_bar.draw(surf)
+        self.sparkline.draw(surf)
+        self._draw_radios(surf)
+
+        if self.browser is not None:
+            self.browser.draw(surf)
+        if self.modal is not None:
+            self.modal.draw(surf)
+
+        pygame.display.flip()
+
+    def _draw_radios(self, surf):
+        for rect, label, selected in (
+            (self.radio_fixed_pos, "Fixed size", self.size_mode == "fixed"),
+            (self.radio_random_pos, "Random range",
+             self.size_mode == "range"),
+        ):
+            pygame.draw.circle(surf, (255, 255, 255), rect.center, 8)
+            pygame.draw.circle(surf, hexc(PAL["input_border"]), rect.center,
+                               8, 2)
+            if selected:
+                pygame.draw.circle(surf, hexc(PAL["cyan"]), rect.center, 4)
+            surf.blit(TextCache.render(label, 14, True, PAL["fg"]),
+                      (rect.right + 8, rect.y - 2))
+
+    def _draw_dest_card(self, surf):
+        c = self.card_dest
+        surf.blit(TextCache.render("Save location:", 15, True, PAL["fg"]),
+                  self.lbl_dir_pos)
+        surf.blit(TextCache.render("How many files:", 15, True, PAL["fg"]),
+                  self.lbl_count_pos)
+        surf.blit(TextCache.render("Size of each file:", 15, True, PAL["fg"]),
+                  self.lbl_size_pos)
+        surf.blit(TextCache.render("Total size:", 15, True, PAL["fg"]),
+                  self.lbl_total_pos)
+        surf.blit(TextCache.render(self._estimate_text(), 15, True,
+                                   hexc(PAL["cyan_dark"])),
+                  self.est_size_pos)
+
+    def _draw_types_card(self, surf):
+        c = self.card_types
+        surf.blit(TextCache.render("Extra types:", 15, True, PAL["fg"]),
+                  self.lbl_custom_pos)
+        surf.blit(TextCache.render("e.g. .iso, .tmp, .bak", 13, False,
+                                   PAL["fg_soft"]),
+                  self.custom_hint_pos)
+
+    def _draw_content_card(self, surf):
+        c = self.card_content
+        surf.blit(TextCache.render("Contents:", 15, True, PAL["fg"]),
+                  self.lbl_mode_pos)
+        surf.blit(TextCache.render("File name pattern:", 15, True, PAL["fg"]),
+                  self.lbl_naming_pos)
+        surf.blit(TextCache.render("File prefix:", 15, True, PAL["fg"]),
+                  self.lbl_prefix_pos)
+        surf.blit(TextCache.render("Parallel workers:", 15, True, PAL["fg"]),
+                  self.lbl_threads_pos)
+        surf.blit(TextCache.render("Max files per folder:", 13, False,
+                                   PAL["fg_soft"]),
+                  self.lbl_per_folder_pos)
+
+    def _draw_exec_card(self, surf):
+        c = self.card_exec
+        surf.blit(TextCache.render(self.status_text, 14, False,
+                                   PAL["fg_soft"]),
+                  self.status_pos)
+        kpis = (
+            ("files", "Files created", self.stat_files),
+            ("data", "Data written", self.stat_data),
+            ("speed", "Speed", self.stat_speed),
+            ("time", "Elapsed", self.stat_time),
+        )
+        for (key, rect), (kpi_key, caption, value) in zip(
+                self.kpi_rects, kpis):
+            tile = glass_face_surface(
+                rect.w, rect.h, top=(252, 254, 255), bottom=(226, 240, 250),
+                edge=PAL["border"], radius=8, glossy=True, shadow=3)
+            surf.blit(tile, rect.topleft)
+            icon = self.kpi_icons[kpi_key]
+            surf.blit(icon, (rect.x + 10, rect.y + 10))
+            surf.blit(TextCache.render(caption, 12, False, PAL["fg_soft"]),
+                      (rect.x + 48, rect.y + 14))
+            vs = TextCache.render(value, 17, True, PAL["title_dark"])
+            surf.blit(vs, (rect.x + 12, rect.y + 50))
+
+    # ------------------------------------------------------------------ #
+    # Events                                                              #
+    # ------------------------------------------------------------------ #
+
+    def handle_event(self, event):
+        if self.modal is not None:
+            if event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
+                pos = event.pos
+                for btn in self.modal.buttons:
+                    btn.handle(event, pos)
+                if self.modal.finished:
+                    result, modal = self.modal.result, self.modal
+                    self.modal = None
+                    if getattr(self, "_modal_callback", None):
+                        cb = self._modal_callback
+                        self._modal_callback = None
+                        cb(result)
+            elif event.type == pygame.KEYDOWN and \
+                    event.key == pygame.K_ESCAPE:
+                self.modal = None
+            return
+
+        if self.browser is not None:
+            if event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
+                self.browser.handle(event, event.pos)
+                if self.browser.finished:
+                    chosen = self.browser.result
+                    if chosen:
+                        self.output_dir = chosen
+                        self.entry_dir.value = chosen
+                    self.browser = None
+            return
+
+        pos = event.pos if hasattr(event, "pos") else pygame.mouse.get_pos()
+
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            clicked_widget = False
+            for entry in (self.entry_dir, self.entry_count, self.entry_fixed,
+                          self.entry_min, self.entry_max,
+                          self.entry_custom_ext, self.entry_prefix,
+                          self.entry_per_folder, self.entry_threads):
+                if entry.rect.collidepoint(pos):
+                    entry.focused = True
+                    clicked_widget = True
+                else:
+                    entry.focused = False
+            for dd in (self.drop_unit, self.drop_mode, self.drop_naming):
+                if dd.rect.collidepoint(pos) or dd.open:
+                    clicked_widget = True
+            if self.radio_fixed_pos.collidepoint(pos):
+                self.size_mode = "fixed"
+                clicked_widget = True
+            if self.radio_random_pos.collidepoint(pos):
+                self.size_mode = "range"
+                clicked_widget = True
+            if not clicked_widget:
+                for dd in (self.drop_unit, self.drop_mode, self.drop_naming):
+                    dd.open = False
+
+        if event.type == pygame.MOUSEWHEEL:
+            if not any(dd.open for dd in
+                       (self.drop_unit, self.drop_mode, self.drop_naming)):
+                self.scroll = max(
+                    0, min(max(0, self.content_h - self.H + 10),
+                           self.scroll - int(event.y * 40)))
+            return
+
+        for widget in (self.entry_dir, self.entry_count, self.entry_fixed,
+                       self.entry_min, self.entry_max, self.entry_custom_ext,
+                       self.entry_prefix, self.entry_per_folder,
+                       self.entry_threads):
+            if widget.handle(event, pos):
+                self._on_value_changed()
+                return
+        for dd in (self.drop_unit, self.drop_mode, self.drop_naming):
+            if dd.handle(event, pos):
+                self._on_value_changed()
+                return
+        for pill in self.ext_pills:
+            if pill.handle(event, pos):
+                return
+        if self.chk_subfolder.handle(event, pos):
+            return
+        for btn in (self.btn_browse, self.btn_open, self.btn_start,
+                    self.btn_stop):
+            if btn.handle(event, pos):
+                return
+        for btn in self.preset_btns:
+            if btn.handle(event, pos):
+                return
+
+    def _on_value_changed(self):
+        self.file_count = self.entry_count.value
+        self.fixed_size = self.entry_fixed.value
+        self.min_size = self.entry_min.value
+        self.max_size = self.entry_max.value
+        self.custom_ext = self.entry_custom_ext.value
+        self.file_prefix = self.entry_prefix.value
+        self.files_per_folder = self.entry_per_folder.value
+        self.thread_count = self.entry_threads.value
+        self.output_dir = self.entry_dir.value
+
+    def _on_unit_change(self, value):
+        self.size_unit = value
+
+    # ------------------------------------------------------------------ #
+    # Actions                                                             #
+    # ------------------------------------------------------------------ #
+
+    def _apply_preset(self, count, size, unit):
+        self.entry_count.value = str(count)
+        self.entry_fixed.value = str(size)
+        self.drop_unit.set(unit)
+        self.size_mode = "fixed"
+        self._on_value_changed()
 
     def _browse_folder(self):
-        selected = filedialog.askdirectory(
-            initialdir=self.output_dir_var.get() or os.path.expanduser("~")
-        )
-        if selected:
-            self.output_dir_var.set(selected)
+        self.browser = FolderBrowser(self, self.output_dir)
 
     def _open_output_folder(self):
-        path = self.output_dir_var.get().strip()
+        path = self.output_dir.strip()
         if not path:
             return
         os.makedirs(path, exist_ok=True)
@@ -1714,11 +1656,13 @@ class BulkRandomFileGeneratorApp:
             else:
                 subprocess.Popen(["xdg-open", path])
         except Exception as exc:
-            messagebox.showerror("Error", f"Could not open folder:\n{exc}")
+            self._show_modal("Error", f"Could not open folder:\n{exc}",
+                             (("OK", None, "glass"),))
 
     def _collect_extensions(self) -> list:
-        exts = [ext for ext, var in self.preset_extensions.items() if var.get()]
-        raw_custom = self.custom_ext_var.get().strip()
+        exts = [ext for ext, pill in zip(PRESET_EXTENSIONS, self.ext_pills)
+                if pill.checked]
+        raw_custom = self.entry_custom_ext.value.strip()
         if raw_custom:
             for item in raw_custom.split(","):
                 cleaned = item.strip()
@@ -1729,45 +1673,56 @@ class BulkRandomFileGeneratorApp:
                         exts.append(cleaned)
         return exts
 
+    def _get_unit_multiplier(self) -> int:
+        return {
+            "B": 1,
+            "KB": 1024,
+            "MB": 1024 ** 2,
+            "GB": 1024 ** 3,
+        }[self.size_unit]
+
     def _validate_inputs(self) -> dict:
-        out_dir = self.output_dir_var.get().strip()
+        out_dir = self.entry_dir.value.strip()
         if not out_dir:
             raise ValueError("Please specify a valid output directory.")
 
         try:
-            count = int(self.file_count_var.get())
+            count = int(self.entry_count.value)
             if count <= 0:
                 raise ValueError
         except ValueError:
             raise ValueError("Number of files must be a positive integer.")
 
         try:
-            if self.size_mode_var.get() == "fixed":
-                val = float(self.fixed_size_var.get())
+            if self.size_mode == "fixed":
+                val = float(self.entry_fixed.value)
                 if val < 0:
                     raise ValueError
                 min_val = max_val = val
             else:
-                min_val = float(self.min_size_var.get())
-                max_val = float(self.max_size_var.get())
+                min_val = float(self.entry_min.value)
+                max_val = float(self.entry_max.value)
                 if min_val < 0 or max_val < min_val:
                     raise ValueError
         except ValueError:
-            raise ValueError("Please enter valid non-negative file sizes (Min <= Max).")
+            raise ValueError(
+                "Please enter valid non-negative file sizes (Min <= Max).")
 
         extensions = self._collect_extensions()
         if not extensions:
-            raise ValueError("Select at least one file extension or enter a custom one.")
+            raise ValueError(
+                "Select at least one file extension or enter a custom one.")
 
         try:
-            folder_limit = int(self.files_per_folder_var.get())
+            folder_limit = int(self.entry_per_folder.value)
             if folder_limit <= 0:
                 raise ValueError
         except ValueError:
-            raise ValueError("Max files per folder must be a positive integer.")
+            raise ValueError(
+                "Max files per folder must be a positive integer.")
 
         try:
-            thread_count = int(self.thread_count_var.get())
+            thread_count = int(self.entry_threads.value)
             if not (1 <= thread_count <= 128):
                 raise ValueError
         except ValueError:
@@ -1780,13 +1735,43 @@ class BulkRandomFileGeneratorApp:
             "min_bytes": int(min_val * mult),
             "max_bytes": int(max_val * mult),
             "extensions": extensions,
-            "random_mode": self.random_mode_var.get(),
-            "naming_pattern": self.naming_pattern_var.get(),
-            "prefix": self.file_prefix_var.get().strip() or "file",
-            "use_subfolders": self.subfolder_split_var.get(),
+            "random_mode": self.drop_mode.value,
+            "naming_pattern": self.drop_naming.value,
+            "prefix": self.entry_prefix.value.strip() or "file",
+            "use_subfolders": self.chk_subfolder.checked,
             "folder_limit": folder_limit,
             "thread_count": thread_count,
         }
+
+    def _estimate_text(self) -> str:
+        try:
+            count = int(self.entry_count.value)
+        except ValueError:
+            count = 0
+        mult = self._get_unit_multiplier()
+        if self.size_mode == "fixed":
+            try:
+                avg = float(self.entry_fixed.value) * mult
+            except ValueError:
+                avg = 0.0
+        else:
+            try:
+                lo = float(self.entry_min.value) * mult
+                hi = float(self.entry_max.value) * mult
+                avg = (lo + hi) / 2
+            except ValueError:
+                avg = 0.0
+        return "~" + self._format_bytes(count * avg)
+
+    def _show_modal(self, title, body, buttons, icon=None, callback=None):
+        self.modal = Modal(self, title, body, buttons, icon)
+        self._modal_callback = callback
+
+    def _ask_yes_no(self, title, body, callback):
+        self._modal_callback = callback
+        self.modal = Modal(
+            self, title, body,
+            (("Yes", True, "green"), ("No", False, "glass")))
 
     def _start_generation(self):
         if self.is_running:
@@ -1795,30 +1780,37 @@ class BulkRandomFileGeneratorApp:
         try:
             config = self._validate_inputs()
         except ValueError as err:
-            messagebox.showwarning("Invalid Configuration", str(err))
+            self._show_modal("Invalid Configuration", str(err),
+                             (("OK", None, "glass"),))
             return
 
         avg_bytes = (config["min_bytes"] + config["max_bytes"]) / 2
         total_est = config["count"] * avg_bytes
         if total_est > 50 * (1024 ** 3):
-            proceed = messagebox.askyesno(
+            self._ask_yes_no(
                 "Large Disk Usage Warning",
-                f"You are about to generate approximately {self._format_bytes(total_est)} "
-                f"across {config['count']:,} files.\n\nDo you want to proceed?",
+                f"You are about to generate approximately "
+                f"{self._format_bytes(total_est)} "
+                f"across {config['count']:,} files.\n\nDo you want to "
+                f"proceed?",
+                lambda ok: self._begin_generation(config) if ok else None,
             )
-            if not proceed:
-                return
+            return
 
+        self._begin_generation(config)
+
+    def _begin_generation(self, config: dict):
         self.is_running = True
         self.stop_event.clear()
-        self.start_btn.set_enabled(False)
-        self.stop_btn.set_enabled(True)
+        self.btn_start.set_enabled(False)
+        self.btn_stop.set_enabled(True)
         self.sparkline.reset()
         self.progress_bar.set_progress(0, config["count"])
-        self.stat_files_var.set(f"0 / {config['count']:,}")
-        self.stat_data_var.set("0.00 MB")
-        self.stat_speed_var.set("0.0 MB/s")
-        self.stat_time_var.set("0.0s")
+        self.stat_files = f"0 / {config['count']:,}"
+        self.stat_data = "0.00 MB"
+        self.stat_speed = "0.0 MB/s"
+        self.stat_time = "0.0s"
+        self.status_text = "Engine idle — ready to generate."
 
         self.worker_thread = threading.Thread(
             target=self._generation_worker,
@@ -1830,8 +1822,35 @@ class BulkRandomFileGeneratorApp:
     def _stop_generation(self):
         if self.is_running:
             self.stop_event.set()
-            self.status_text_var.set("Stopping... finishing active writes...")
-            self.stop_btn.set_enabled(False)
+            self.status_text = "Stopping... finishing active writes..."
+            self.btn_stop.set_enabled(False)
+
+    def _post_ui(self, fn):
+        with self._queue_lock:
+            self._ui_queue.append(fn)
+
+    def drain_ui_queue(self):
+        while True:
+            with self._queue_lock:
+                if not self._ui_queue:
+                    return
+                fn = self._ui_queue.popleft()
+            try:
+                fn()
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------ #
+    # Generation engine (ported verbatim from the tkinter edition)        #
+    # ------------------------------------------------------------------ #
+
+    def _format_bytes(self, num: float) -> str:
+        for unit in ("B", "KB", "MB", "GB", "TB"):
+            if num < 1024 or unit == "TB":
+                return f"{num:.2f} {unit}" if unit != "B" else \
+                    f"{int(num)} B"
+            num /= 1024.0
+        return f"{num:.2f} TB"
 
     def _generate_filename(
         self, index: int, total: int, pattern: str, prefix: str, ext: str
@@ -1852,7 +1871,7 @@ class BulkRandomFileGeneratorApp:
         return f"{base}{ext}"
 
     def _build_chunk_producer(self, mode: str):
-        pool_size = 16 * 1024 * 1024  # 16 MB shared high-entropy ring buffer
+        pool_size = 16 * 1024 * 1024
 
         if mode.startswith("Random bytes (secure"):
             return lambda n, ext: os.urandom(n)
@@ -1867,7 +1886,8 @@ class BulkRandomFileGeneratorApp:
         elif mode.startswith("Fake structured data"):
             pools = {}
             levels = ("INFO", "WARN", "DEBUG", "ERROR")
-            services = ("auth-api", "worker-01", "db-shard", "cache-node", "gateway")
+            services = ("auth-api", "worker-01", "db-shard", "cache-node",
+                        "gateway")
 
             for target_ext in (".json", ".csv", ".xml", ".default"):
                 lines = []
@@ -1878,7 +1898,7 @@ class BulkRandomFileGeneratorApp:
                             f'{{"id":{random.randint(1, 9999999)},'
                             f'"service":"{random.choice(services)}",'
                             f'"latency_ms":{random.uniform(0.5, 450.0):.2f},'
-                            f'"ok":{random.choice(["true", "false"])}}}\n'
+                            f'"ok":{random.choice(["true", "false"])}\n'
                         )
                     elif target_ext == ".csv":
                         rec = (
@@ -1895,8 +1915,11 @@ class BulkRandomFileGeneratorApp:
                         )
                     else:
                         rec = (
-                            f"2026-12-01T{random.randint(0,23):02d}:{random.randint(0,59):02d}:{random.randint(0,59):02d}Z "
-                            f"[{random.choice(levels)}] [{random.choice(services)}] "
+                            f"2026-12-01T{random.randint(0,23):02d}:"
+                            f"{random.randint(0,59):02d}:"
+                            f"{random.randint(0,59):02d}Z "
+                            f"[{random.choice(levels)}] "
+                            f"[{random.choice(services)}] "
                             f"tx={random.getrandbits(64):016x} status=200\n"
                         )
                     lines.append(rec)
@@ -1926,7 +1949,7 @@ class BulkRandomFileGeneratorApp:
         start_time = time.perf_counter()
         total_files = config["count"]
         out_dir = config["out_dir"]
-        chunk_size = 8 * 1024 * 1024  # 8 MB write chunks
+        chunk_size = 8 * 1024 * 1024
 
         bytes_written = 0
         files_created = 0
@@ -1938,32 +1961,37 @@ class BulkRandomFileGeneratorApp:
             os.makedirs(out_dir, exist_ok=True)
 
             use_subfolders = (
-                config["use_subfolders"] and total_files > config["folder_limit"]
+                config["use_subfolders"] and total_files >
+                config["folder_limit"]
             )
             if use_subfolders:
                 num_batches = (total_files - 1) // config["folder_limit"] + 1
                 for b_idx in range(1, num_batches + 1):
                     os.makedirs(
-                        os.path.join(out_dir, f"batch_{b_idx:04d}"), exist_ok=True
+                        os.path.join(out_dir, f"batch_{b_idx:04d}"),
+                        exist_ok=True,
                     )
 
             chunk_producer = self._build_chunk_producer(config["random_mode"])
 
             def create_single_file(idx: int):
-                nonlocal bytes_written, files_created, last_file_name, first_error
+                nonlocal bytes_written, files_created, last_file_name, \
+                    first_error
                 if self.stop_event.is_set() or first_error is not None:
                     return
 
                 try:
                     if use_subfolders:
                         batch_idx = (idx - 1) // config["folder_limit"] + 1
-                        target_dir = os.path.join(out_dir, f"batch_{batch_idx:04d}")
+                        target_dir = os.path.join(
+                            out_dir, f"batch_{batch_idx:04d}")
                     else:
                         target_dir = out_dir
 
                     ext = random.choice(config["extensions"])
                     filename = self._generate_filename(
-                        idx, total_files, config["naming_pattern"], config["prefix"], ext
+                        idx, total_files, config["naming_pattern"],
+                        config["prefix"], ext
                     )
                     filepath = os.path.join(target_dir, filename)
 
@@ -2010,11 +2038,13 @@ class BulkRandomFileGeneratorApp:
                             first_error = str(exc)
                     self.stop_event.set()
 
-            with ThreadPoolExecutor(max_workers=config["thread_count"]) as executor:
+            with ThreadPoolExecutor(
+                    max_workers=config["thread_count"]) as executor:
                 window_size = config["thread_count"] * 64
                 next_idx = 1
 
-                while next_idx <= total_files and not self.stop_event.is_set():
+                while next_idx <= total_files and \
+                        not self.stop_event.is_set():
                     end_idx = min(total_files, next_idx + window_size - 1)
                     futures = [
                         executor.submit(create_single_file, i)
@@ -2030,44 +2060,27 @@ class BulkRandomFileGeneratorApp:
                             snap_files = files_created
                             snap_bytes = bytes_written
                             snap_name = last_file_name
-                        self._schedule_ui_update(
-                            snap_files, total_files, snap_bytes, start_time, snap_name
+                        self._post_ui_update(
+                            snap_files, total_files, snap_bytes, start_time,
+                            snap_name
                         )
 
             elapsed = max(0.001, time.perf_counter() - start_time)
             was_stopped = self.stop_event.is_set() and first_error is None
-            self.root.after(
-                0,
-                self._on_generation_finished,
-                files_created,
-                total_files,
-                bytes_written,
-                elapsed,
-                was_stopped,
-                first_error,
-            )
+            self._post_ui(
+                lambda fc=files_created, tf=total_files, bw=bytes_written,
+                el=elapsed, ws=was_stopped, err=first_error:
+                self._on_generation_finished(fc, tf, bw, el, ws, err))
 
         except Exception as exc:
             elapsed = max(0.001, time.perf_counter() - start_time)
-            self.root.after(
-                0,
-                self._on_generation_finished,
-                files_created,
-                total_files,
-                bytes_written,
-                elapsed,
-                False,
-                str(exc),
-            )
+            self._post_ui(
+                lambda fc=files_created, tf=total_files, bw=bytes_written,
+                el=elapsed, err=str(exc):
+                self._on_generation_finished(fc, tf, bw, el, False, err))
 
-    def _schedule_ui_update(
-        self,
-        files_done: int,
-        total_files: int,
-        bytes_written: int,
-        start_time: float,
-        current_name: str,
-    ):
+    def _post_ui_update(self, files_done, total_files, bytes_written,
+                        start_time, current_name):
         elapsed = max(0.001, time.perf_counter() - start_time)
         mb_written = bytes_written / (1024 ** 2)
         speed_mbs = mb_written / elapsed
@@ -2075,56 +2088,65 @@ class BulkRandomFileGeneratorApp:
         def _update():
             self.progress_bar.set_progress(files_done, total_files)
             self.sparkline.push(speed_mbs)
-            self.status_text_var.set(f"Writing: {current_name}")
-            self.stat_files_var.set(f"{files_done:,} / {total_files:,}")
-            self.stat_data_var.set(self._format_bytes(bytes_written))
-            self.stat_speed_var.set(f"{speed_mbs:,.1f} MB/s")
-            self.stat_time_var.set(f"{elapsed:.1f}s")
+            self.status_text = f"Writing: {current_name}"
+            self.stat_files = f"{files_done:,} / {total_files:,}"
+            self.stat_data = self._format_bytes(bytes_written)
+            self.stat_speed = f"{speed_mbs:,.1f} MB/s"
+            self.stat_time = f"{elapsed:.1f}s"
 
-        self.root.after(0, _update)
+        self._post_ui(_update)
 
-    def _on_generation_finished(
-        self,
-        files_created: int,
-        total_files: int,
-        bytes_written: int,
-        elapsed: float,
-        was_stopped: bool,
-        error_msg: str | None,
-    ):
+    def _on_generation_finished(self, files_created, total_files,
+                                bytes_written, elapsed, was_stopped,
+                                error_msg):
         self.is_running = False
-        self.start_btn.set_enabled(True)
-        self.stop_btn.set_enabled(False)
+        self.btn_start.set_enabled(True)
+        self.btn_stop.set_enabled(False)
         self.progress_bar.set_progress(files_created, total_files)
 
         mb_written = bytes_written / (1024 ** 2)
         speed_mbs = mb_written / elapsed
         self.sparkline.push(speed_mbs)
 
-        self.stat_files_var.set(f"{files_created:,} / {total_files:,}")
-        self.stat_data_var.set(self._format_bytes(bytes_written))
-        self.stat_speed_var.set(f"{speed_mbs:,.1f} MB/s")
-        self.stat_time_var.set(f"{elapsed:.2f}s")
+        self.stat_files = f"{files_created:,} / {total_files:,}"
+        self.stat_data = self._format_bytes(bytes_written)
+        self.stat_speed = f"{speed_mbs:,.1f} MB/s"
+        self.stat_time = f"{elapsed:.2f}s"
 
         if error_msg:
-            self.status_text_var.set("Generation failed due to an error.")
-            messagebox.showerror(
-                "Generation Error", f"An error occurred:\n{error_msg}"
-            )
+            self.status_text = f"Generation failed: {error_msg}"
         elif was_stopped:
-            self.status_text_var.set(
-                f"Stopped after {files_created:,} files ({elapsed:.2f}s)."
-            )
+            self.status_text = f"Stopped — {files_created:,} files written."
         else:
-            self.status_text_var.set(
-                f"Done — {files_created:,} files created in {elapsed:.2f}s!"
-            )
+            self.status_text = "Done! Files are ready in the output folder."
+
+    # ------------------------------------------------------------------ #
+    # Main loop                                                           #
+    # ------------------------------------------------------------------ #
+
+    def run(self):
+        while self.running:
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    self.running = False
+                elif event.type == pygame.VIDEORESIZE:
+                    self.W, self.H = event.w, event.h
+                    self.window = pygame.display.set_mode(
+                        (self.W, self.H), self.flags)
+                    self.layout()
+                else:
+                    self.handle_event(event)
+
+            self.drain_ui_queue()
+            self.draw()
+            self.clock.tick(60)
+
+        pygame.quit()
 
 
 def main():
-    root = tk.Tk()
-    app = BulkRandomFileGeneratorApp(root)
-    root.mainloop()
+    os.environ.setdefault("SDL_VIDEO_CENTERED", "1")
+    ForgeApp().run()
 
 
 if __name__ == "__main__":
