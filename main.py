@@ -103,6 +103,43 @@ def _png_photo_data(width: int, height: int, pixel_fn) -> str:
     )
     return base64.b64encode(png).decode("ascii")
 
+def _glass_face_data(w: int, h: int, top: str, bottom: str, edge: str, radius: int, glossy: bool) -> str:
+    """Renders a Windows 7 style glossy glass button face as base64 PNG data."""
+    top_rgb = _hex_to_rgb(top)
+    bot_rgb = _hex_to_rgb(bottom)
+    edge_rgb = _hex_to_rgb(edge)
+    white = (255, 255, 255)
+    lit = _mix(top_rgb, white, 0.55 if glossy else 0.2)
+    r = float(max(2, min(radius, (w - 2) // 2, (h - 2) // 2)))
+
+    def pixel(x, y):
+        px = x + 0.5 - w / 2.0
+        py = y + 0.5 - h / 2.0
+        qx = abs(px) - (w / 2.0 - r)
+        qy = abs(py) - (h / 2.0 - r)
+        ox = qx if qx > 0.0 else 0.0
+        oy = qy if qy > 0.0 else 0.0
+        d = (ox * ox + oy * oy) ** 0.5 + min(max(qx, qy), 0.0) - r
+        if d >= 0.5:
+            return (0, 0, 0, 0)
+        yn = (y + 0.5) / h
+        if glossy:
+            if yn < 0.5:
+                col = _mix(lit, top_rgb, yn * 2.0)
+            else:
+                col = _mix(top_rgb, bot_rgb, (yn - 0.5) * 2.0)
+        else:
+            col = _mix(top_rgb, bot_rgb, yn)
+        edge_band = max(0.0, min(1.0, 0.5 - abs(d + 0.5)))
+        rim_band = max(0.0, min(1.0, 0.5 - abs(d + 1.6)))
+        col = _mix(col, edge_rgb, edge_band)
+        col = _mix(col, white, rim_band * (0.55 if glossy else 0.35))
+        alpha = max(0.0, min(1.0, 0.5 - d))
+        return (col[0], col[1], col[2], int(alpha * 255))
+
+    return _png_photo_data(w, h, pixel)
+
+
 
 def _render_icon_data(accent_hex: str, glyph, size: int = 28) -> str:
     base = _hex_to_rgb(accent_hex)
@@ -168,6 +205,7 @@ class RoundedCard(tk.Canvas):
             highlightthickness=0,
             bd=0,
         )
+        self.bg_outer = bg_outer
         self.bg_card = bg_card
         self.border_color = border_color
         self.accent_color = accent_color
@@ -218,6 +256,15 @@ class RoundedCard(tk.Canvas):
             return
 
         r = min(self.radius, w // 4, h // 4)
+
+        # Soft Aero drop shadow behind the card
+        self.create_polygon(
+            self._round_rect_points(4, 5, w, h + 1, r),
+            smooth=True,
+            fill=_mix_hex(self.bg_outer, "#1c3a55", 0.15),
+            outline="",
+            tags="card_bg",
+        )
         pts = self._round_rect_points(1, 1, w - 2, h - 2, r)
 
         # Card body + border
@@ -270,6 +317,13 @@ class NeonProgressBar(tk.Canvas):
         self._maximum = max(1.0, maximum)
         self._draw()
 
+    def _fill_pill(self, x1, y1, x2, y2, color, cap_w):
+        cap = max(2, min((y2 - y1) // 2, cap_w))
+        self.create_oval(x1, y1, x1 + cap * 2, y2, fill=color, outline="")
+        self.create_oval(x2 - cap * 2, y1, x2, y2, fill=color, outline="")
+        if x1 + cap < x2 - cap:
+            self.create_rectangle(x1 + cap, y1, x2 - cap, y2, fill=color, outline="")
+
     def _draw(self):
         self.delete("all")
         w = self.winfo_width()
@@ -278,27 +332,33 @@ class NeonProgressBar(tk.Canvas):
             return
 
         r = h // 2
-        # Background track
+        # Recessed glass trough
         self.create_rectangle(r, 2, w - r, h - 2, fill=self.trough, outline="")
         self.create_oval(2, 2, h - 2, h - 2, fill=self.trough, outline="")
         self.create_oval(w - h + 2, 2, w - 2, h - 2, fill=self.trough, outline="")
+        self.create_line(r, 3, w - r, 3, fill=_mix_hex(self.trough, "#000000", 0.10))
 
         ratio = min(1.0, self._value / self._maximum)
         fill_w = int((w - 4) * ratio)
 
         if fill_w > 6:
             end_x = min(w - 2, 2 + fill_w)
-            cap = min(h - 4, fill_w)
-            self.create_oval(2, 2, 2 + cap, h - 2, fill=self.fill_primary, outline="")
-            if end_x > 2 + cap // 2:
-                self.create_rectangle(
-                    2 + cap // 2, 2, max(2 + cap // 2, end_x - cap // 2), h - 2,
-                    fill=self.fill_primary, outline=""
-                )
-                self.create_oval(
-                    max(2, end_x - cap), 2, end_x, h - 2,
-                    fill=self.fill_glow, outline=""
-                )
+            mid_y = h // 2 + 1
+            lit = _mix_hex(self.fill_primary, "#ffffff", 0.42)
+            self._fill_pill(2, 2, end_x, mid_y, lit, fill_w // 2)
+            self._fill_pill(2, mid_y, end_x, h - 2, self.fill_primary, fill_w // 2)
+            self.create_line(
+                4,
+                mid_y - 1,
+                max(4, end_x - 3),
+                mid_y - 1,
+                fill=_mix_hex(self.fill_primary, "#ffffff", 0.6),
+            )
+            cap_g = min(h - 4, fill_w)
+            self.create_oval(
+                max(2, end_x - cap_g), 2, end_x, h - 2,
+                fill=self.fill_glow, outline=""
+            )
 
         pct = ratio * 100.0
         self.create_text(
@@ -364,7 +424,7 @@ class ThroughputSparkline(tk.Canvas):
 
 
 class ForgeButton(tk.Canvas):
-    """Glossy Aero-style glass button with a PNG icon, hover state, and a dimmed disabled state."""
+    """Windows 7 style glass button with a per-pixel rendered gloss face, a PNG icon, hover state, and a dimmed disabled state."""
 
     def __init__(
         self,
@@ -420,6 +480,7 @@ class ForgeButton(tk.Canvas):
         self._req_h = req_h
         self._hover = False
         self._enabled = True
+        self._face_cache = {}
 
         self.bind("<Button-1>", self._on_click)
         self.bind("<Enter>", lambda e: self._set_hover(True))
@@ -443,117 +504,42 @@ class ForgeButton(tk.Canvas):
             self.configure(cursor="hand2" if enabled else "arrow")
             self._draw()
 
-    def _round_rect_points(self, x1, y1, x2, y2, r):
-        return [
-            x1 + r, y1,
-            x2 - r, y1,
-            x2, y1,
-            x2, y1 + r,
-            x2, y2 - r,
-            x2, y2,
-            x2 - r, y2,
-            x1 + r, y2,
-            x1, y2,
-            x1, y2 - r,
-            x1, y1 + r,
-            x1, y1,
-        ]
-
-    def _band_points(self, x1, y1, x2, y2, r, round_top=False, round_bottom=False):
-        rr = min(r, (y2 - y1) - 1, (x2 - x1) / 2 - 1)
-        if rr < 2:
-            return [x1, y1, x2, y1, x2, y2, x1, y2]
-        top_in = rr if round_top else 0
-        bottom_in = rr if round_bottom else 0
-        return [
-            x1 + top_in, y1,
-            x2 - top_in, y1,
-            x2, y1 + top_in,
-            x2, y2 - bottom_in,
-            x2 - bottom_in, y2,
-            x1 + bottom_in, y2,
-            x1, y2 - bottom_in,
-            x1, y1 + top_in,
-        ]
-
-    def _gradient_color(self, y, h, top, bottom, glossy):
-        lit_top = _mix_hex(top, "#ffffff", 0.35 if glossy else 0.12)
-        half = (h - 2) / 2.0
-        if y <= 1 + half:
-            t = (y - 1) / max(1.0, half)
-            return _mix_hex(lit_top, top, t)
-        t = (y - 1 - half) / max(1.0, h - 2 - half)
-        return _mix_hex(top, bottom, t)
-
-    def _paint_glass(self, w, h, r, top, bottom, edge, glossy):
-        half = (h - 2) / 2.0
-        cap = min(r, half)
-
-        top_cap_color = self._gradient_color(1 + cap, h, top, bottom, glossy)
-        self.create_polygon(
-            self._band_points(1, 1, w - 1, 1 + cap + 1, r, round_top=True),
-            smooth=True,
-            fill=top_cap_color,
-            outline="",
-        )
-
-        bottom_cap_color = self._gradient_color(h - 1 - cap, h, top, bottom, glossy)
-        self.create_polygon(
-            self._band_points(1, h - 2 - cap, w - 1, h - 1, r, round_bottom=True),
-            smooth=True,
-            fill=bottom_cap_color,
-            outline="",
-        )
-
-        y_start = 1 + cap
-        y_end = h - 1 - cap
-        if y_end > y_start:
-            bands = 10
-            for i in range(bands):
-                y1 = y_start + (y_end - y_start) * i / bands
-                y2 = y_start + (y_end - y_start) * (i + 1) / bands + 1
-                color = self._gradient_color((y1 + y2) / 2, h, top, bottom, glossy)
-                self.create_rectangle(1, y1, w - 1, y2, fill=color, outline="")
-
-        if glossy and h >= 20:
-            seam = 1 + half
-            self.create_line(2, seam, w - 2, seam, fill=_mix_hex(top, "#ffffff", 0.65))
-
-        self.create_polygon(
-            self._round_rect_points(2, 2, w - 3, h - 3, max(4, r - 2)),
-            smooth=True,
-            fill="",
-            outline=_mix_hex(top, "#ffffff", 0.55) if glossy else top,
-            width=1,
-        )
-        self.create_polygon(
-            self._round_rect_points(1, 1, w - 2, h - 2, r),
-            smooth=True,
-            fill="",
-            outline=edge,
-            width=1,
-        )
-
-    def _draw(self):
-        self.delete("all")
-        w = max(self._req_w, self.winfo_width())
-        h = max(self._req_h, self.winfo_height())
-        r = max(6, min(self._radius, w // 2 - 1, h // 2 - 1))
-
+    def _get_face(self, w: int, h: int):
         if self._enabled:
             top, bottom = self._face_hover if self._hover else self._face
-            fg = self._text_color
             edge = self._edge
-            icon = self._icon
             glossy = True
+            key = (w, h, "hover" if self._hover else "normal")
         else:
             top, bottom = self._face_disabled
-            fg = self._text_color_disabled
             edge = self._edge_disabled
-            icon = self._icon_disabled
             glossy = False
+            key = (w, h, "disabled")
+        face = self._face_cache.get(key)
+        if face is None:
+            radius = max(6, min(self._radius, w // 2, h // 2))
+            face = tk.PhotoImage(
+                master=self,
+                data=_glass_face_data(w, h, top, bottom, edge, radius, glossy),
+            )
+            if len(self._face_cache) > 40:
+                self._face_cache.clear()
+            self._face_cache[key] = face
+        return face
 
-        self._paint_glass(w, h, r, top, bottom, edge, glossy)
+    def _draw(self):
+        w = max(self._req_w, self.winfo_width())
+        h = max(self._req_h, self.winfo_height())
+        face = self._get_face(w, h)
+        self.delete("all")
+        self.create_image(0, 0, image=face, anchor="nw")
+
+        if self._enabled:
+            fg = self._text_color
+            icon = self._icon
+        else:
+            fg = self._text_color_disabled
+            icon = self._icon_disabled
 
         content_w = self._font_obj.measure(self._text)
         if icon is not None:
