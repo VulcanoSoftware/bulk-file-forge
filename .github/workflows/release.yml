@@ -81,11 +81,26 @@ jobs:
       group: release
       cancel-in-progress: false
     steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
       - name: Download all build artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+
+      - name: Prepare build metadata
+        if: github.ref == 'refs/heads/main'
+        id: meta
+        run: |
+          {
+            echo "short=${GITHUB_SHA::7}"
+            echo "stamp=$(date -u +"%Y-%m-%d %H:%M UTC")"
+            echo "msg<<MSG_EOF"
+            git log -1 --pretty=%s
+            echo "MSG_EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Move latest tag to this build
         if: github.ref == 'refs/heads/main'
@@ -100,12 +115,43 @@ jobs:
               -f ref="refs/tags/latest" -f sha="$GITHUB_SHA" --silent
           fi
 
-      - name: Publish release
+      - name: Publish rolling Latest Build release
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest' }}
-          name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'Latest Build' }}
-          prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-          body: ${{ startsWith(github.ref, 'refs/tags/v') && format('Release of {0}', github.ref_name) || format('Automated build of commit {0}. Assets are refreshed on every merge to main.', github.sha) }}
+          tag_name: latest
+          name: Latest Build
+          prerelease: true
+          body: |
+            Automated build of commit [`${{ steps.meta.outputs.short }}`](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}).
+            **Commit:** ${{ steps.meta.outputs.msg }}
+            **Built:** ${{ steps.meta.outputs.stamp }}
+
+            Every commit to main also gets its own archived release (`build-<sha>`).
+          files: dist/*
+          fail_on_unmatched_files: true
+
+      - name: Publish per-commit build release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ steps.meta.outputs.short }}
+          name: Build ${{ steps.meta.outputs.short }} — ${{ steps.meta.outputs.stamp }}
+          prerelease: true
+          body: |
+            Permanent build archive for commit [`${{ steps.meta.outputs.short }}`](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}).
+            **Commit:** ${{ steps.meta.outputs.msg }}
+            **Built:** ${{ steps.meta.outputs.stamp }}
+          files: dist/*
+          fail_on_unmatched_files: true
+
+      - name: Publish version release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Release ${{ github.ref_name }}
+          prerelease: false
+          body: Release of ${{ github.ref_name }}
           files: dist/*
           fail_on_unmatched_files: true
