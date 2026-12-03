@@ -44,9 +44,9 @@ NAMING_PATTERNS = (
 UNITS = ("B", "KB", "MB", "GB")
 
 PRESET_BUTTONS = (
-    ("10 000 x 512 KB", 10000, 512, "KB"),
-    ("100 x 100 MB", 100, 100, "MB"),
-    ("1 x 10 GB stress", 1, 10, "GB"),
+    ("10 000 x 512 KB", 10000, 512, "KB", "preset_bolt.png"),
+    ("100 x 100 MB", 100, 100, "MB", "preset_box.png"),
+    ("1 x 10 GB stress", 1, 10, "GB", "preset_flame.png"),
 )
 
 PRESET_EXTENSIONS = (
@@ -271,6 +271,33 @@ def checkbox_face(w: int, h: int, state: str):
     pygame.draw.rect(big, (*edge, 255), (0, 0, w * ss, h * ss),
                      max(1, ss - 2), border_radius=5 * ss)
     return _cache_face(key, pygame.transform.smoothscale(big, (w, h)))
+
+
+def _asset_path(name: str) -> str:
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, "assets", name)
+
+
+_icon_cache: dict = {}
+
+
+def icon_surface(name: str, size: int | None = None) -> pygame.Surface:
+    key = (name, size)
+    if key in _icon_cache:
+        return _icon_cache[key]
+    path = _asset_path(name)
+    try:
+        surf = pygame.image.load(path).convert_alpha()
+    except Exception:
+        surf = pygame.Surface((size or 24, size or 24), pygame.SRCALPHA)
+    if size is not None and surf.get_size() != (size, size):
+        surf = pygame.transform.smoothscale(surf, (size, size))
+    _icon_cache[key] = surf
+    return surf
+
+
+def app_icon() -> pygame.Surface:
+    return icon_surface("app_icon.png", 32)
 
 
 # --------------------------------------------------------------------------- #
@@ -936,9 +963,11 @@ class FolderBrowser:
             elif hover:
                 pygame.draw.rect(surf, with_alpha(hexc(PAL["cyan"]), 40), row,
                                  border_radius=4)
+            icon = icon_surface("btn_folder.png", 18)
+            surf.blit(icon, (row.x + 4, row.y + (row_h - 18) // 2))
             surf.blit(TextCache.render(self.entries[idx], 14, False,
                                        PAL["fg"]),
-                      (row.x + 8, row.y + (row_h - 16) // 2))
+                      (row.x + 28, row.y + (row_h - 16) // 2))
         if self.error:
             surf.blit(TextCache.render(self.error, 13, False,
                                        hexc(PAL["danger"])),
@@ -1017,6 +1046,7 @@ class ForgeApp:
     def __init__(self):
         pygame.init()
         pygame.display.set_caption(APP_TITLE)
+        pygame.display.set_icon(app_icon())
         self.flags = pygame.RESIZABLE
         self.window = pygame.display.set_mode((1280, 900), self.flags)
         self.W, self.H = self.window.get_size()
@@ -1081,14 +1111,33 @@ class ForgeApp:
         self.stat_time = "0.0s"
 
     def _build_widgets(self):
-        self.btn_browse = GlassButton(self, "Browse...", size=(110, 30))
+        self.hero_bolt = icon_surface("hero-bolt.png", 44)
+        self.section_icons = {
+            "dest": icon_surface("section-folder.png", 22),
+            "types": icon_surface("section-file.png", 22),
+            "content": icon_surface("section-bolt.png", 22),
+            "exec": icon_surface("section-chart.png", 22),
+        }
+        self.kpi_icons = {
+            "files": icon_surface("kpi_files.png", 30),
+            "data": icon_surface("kpi_data.png", 30),
+            "speed": icon_surface("kpi_speed.png", 30),
+            "time": icon_surface("kpi_time.png", 30),
+        }
+
+        self.btn_browse = GlassButton(
+            self, "Browse...", size=(110, 30),
+            icon=icon_surface("btn_browse.png", 18))
         self.btn_browse.on_click = self._browse_folder
-        self.btn_open = GlassButton(self, "Open", size=(80, 30))
+        self.btn_open = GlassButton(
+            self, "Open", size=(80, 30),
+            icon=icon_surface("btn_folder.png", 18))
         self.btn_open.on_click = self._open_output_folder
 
         self.preset_btns = []
-        for label, cnt, sz, un in PRESET_BUTTONS:
-            btn = GlassButton(self, label, size=(170, 32))
+        for label, cnt, sz, un, icon_name in PRESET_BUTTONS:
+            btn = GlassButton(self, label, size=(170, 32),
+                              icon=icon_surface(icon_name, 18))
             btn.on_click = (
                 lambda c=cnt, s=sz, u=un: self._apply_preset(c, s, u))
             self.preset_btns.append(btn)
@@ -1124,10 +1173,11 @@ class ForgeApp:
 
         self.btn_start = GlassButton(
             self, "Generate files", size=(220, 42), kind="green",
-            text_size=17)
+            icon=icon_surface("btn_play.png", 22), text_size=17)
         self.btn_start.on_click = self._start_generation
         self.btn_stop = GlassButton(
-            self, "Stop", size=(140, 42), kind="red", text_size=17)
+            self, "Stop", size=(140, 42), kind="red",
+            icon=icon_surface("btn_stop.png", 22), text_size=17)
         self.btn_stop.on_click = self._stop_generation
         self.btn_stop.set_enabled(False)
 
@@ -1150,8 +1200,8 @@ class ForgeApp:
 
         y = 24
         self.hero_rect = pygame.Rect(0, 0, w, 142)
-        self.title_pos = (x0 + 24, 30)
-        self.subtitle_pos = (x0 + 24, 68)
+        self.title_pos = (x0 + 82, 30)
+        self.subtitle_pos = (x0 + 82, 68)
         presets_y = 100
         self.presets_label_pos = (x0 + 24, presets_y + 8)
         pw = min(170, max(140, (w - 194) // 3))
@@ -1320,6 +1370,9 @@ class ForgeApp:
         tt = TextCache.render("Bulk File Forge", 28, True,
                               PAL["title_dark"])
         csurf.blit(tt, self.title_pos)
+        csurf.blit(self.hero_bolt,
+                   (self.x0 + 24, self.title_pos[1]
+                    + (tt.get_height() - self.hero_bolt.get_height()) // 2))
         st = TextCache.render(
             "Generate thousands of test files in seconds - pick a folder, "
             "set a size, press Start.", 15, False, PAL["fg_soft"])
@@ -1338,8 +1391,10 @@ class ForgeApp:
         for key, title, card_rect in section_order:
             face = card_face_surface(card_rect.w, card_rect.h)
             csurf.blit(face, card_rect.topleft)
+            csurf.blit(self.section_icons[key],
+                       (card_rect.x + 24, card_rect.y + 14))
             t = TextCache.render(title, 17, True, PAL["title_dark"])
-            csurf.blit(t, (card_rect.x + 24, card_rect.y + 16))
+            csurf.blit(t, (card_rect.x + 54, card_rect.y + 15))
             pygame.draw.rect(
                 csurf, hexc(PAL["accent_stripe"]),
                 (card_rect.x + 24, card_rect.y + 44, 44, 4),
@@ -1458,10 +1513,19 @@ class ForgeApp:
                 rect.w, rect.h, top=(255, 255, 255), bottom=(246, 249, 252),
                 edge=PAL["border"], radius=8, glossy=True, shadow=0)
             surf.blit(tile, rect.topleft)
-            cs = TextCache.render(caption, 12, False, PAL["fg_soft"])
-            surf.blit(cs, (rect.x + 12, rect.y + 14))
+            icon = self.kpi_icons[kpi_key]
+            if rect.w >= 128:
+                surf.blit(icon, (rect.x + 10, rect.y + 10))
+                surf.blit(TextCache.render(caption, 12, False, PAL["fg_soft"]),
+                          (rect.x + 48, rect.y + 14))
+                vy = rect.y + 50
+            else:
+                surf.blit(icon, (rect.x + 10, rect.y + 8))
+                surf.blit(TextCache.render(caption, 11, False, PAL["fg_soft"]),
+                          (rect.x + 10, rect.y + 42))
+                vy = rect.y + 58
             vs = TextCache.render(value, 17, True, PAL["title_dark"])
-            surf.blit(vs, (rect.x + 12, rect.y + 40))
+            surf.blit(vs, (rect.x + 12, vy))
             pygame.draw.rect(
                 surf, with_alpha(KPI_ACCENTS[kpi_key], 170),
                 (rect.x + 12, rect.bottom - 9, rect.w - 24, 3),
