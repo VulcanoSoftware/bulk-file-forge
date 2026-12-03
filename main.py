@@ -193,6 +193,19 @@ def bg_gradient_surface(w: int, h: int) -> pygame.Surface:
 
 
 
+def input_face(w: int, h: int, edge) -> pygame.Surface:
+    """Ultra-simple input face: solid white fill plus a 1px border."""
+    key = ("input", w, h, tuple(edge))
+    hit = _FACE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    surf = pygame.Surface((max(1, w), max(1, h)), pygame.SRCALPHA)
+    pygame.draw.rect(surf, (255, 255, 255, 255), (0, 0, w, h),
+                     border_radius=3)
+    pygame.draw.rect(surf, (*edge, 255), (0, 0, w, h), 1, border_radius=3)
+    return _cache_face(key, surf)
+
+
 def aa_circle_face(size: int, ring, fill, dot=None, ring_w: int = 2):
     key = ("aacirc", size, tuple(ring), tuple(fill),
            tuple(dot) if dot else None, ring_w)
@@ -502,33 +515,12 @@ class TextEntry:
         self.focused = False
         self.caret = len(value)
         self.blink = 0.0
-        self._face: dict = {}
 
     def face(self, w: int, h: int) -> pygame.Surface:
-        key = (w, h, self.focused)
-        if key in self._face:
-            return self._face[key]
-        sw, sh = w * SS, h * SS
-        surf = pygame.Surface((sw, sh), pygame.SRCALPHA)
-        rr = 4 * SS
-        for y in range(sh):
-            t = y / max(1, sh - 1)
-            c = (255, 255, 255)
-            i_left, i_right = row_insets(y, sh, sw, rr)
-            span = sw - i_left - i_right
-            if span > 0:
-                surf.fill((*c, 255), (i_left, y, span, 1))
-        border = with_alpha(hexc(PAL["cyan"]), 255) if self.focused \
-            else with_alpha(hexc(PAL["input_border"]), 255)
-        for y in range(sh):
-            i_left, i_right = row_insets(y, sh, sw, rr)
-            if sw - i_left - i_right < 2:
-                continue
-            surf.set_at((i_left, y), border)
-            surf.set_at((sw - 1 - i_right, y), border)
-        surf = pygame.transform.smoothscale(surf, (w, h))
-        self._face[key] = surf
-        return surf
+        return input_face(
+            w, h,
+            hexc(PAL["cyan"]) if self.focused
+            else hexc(PAL["input_border"]))
 
     def draw(self, surf):
         w, h = self.rect.size
@@ -611,7 +603,6 @@ class Dropdown:
         self.on_change = on_change
         self.rect = pygame.Rect(0, 0, width, self.height)
         self.open = False
-        self._face: dict = {}
 
     @property
     def value(self) -> str:
@@ -624,12 +615,7 @@ class Dropdown:
                 self.on_change(value)
 
     def face(self, w: int, h: int) -> pygame.Surface:
-        key = (w, h)
-        if key not in self._face:
-            self._face[key] = glass_face_surface(
-                w, h, top=(255, 255, 255), bottom=(247, 249, 253),
-                edge=PAL["input_border"], radius=6, glossy=True, shadow=0)
-        return self._face[key]
+        return input_face(w, h, hexc(PAL["input_border"]))
 
     def draw(self, surf):
         w, h = self.rect.size
@@ -647,10 +633,11 @@ class Dropdown:
         list_h = min(len(self.options), 6) * line_h + 8
         list_rect = pygame.Rect(
             self.rect.x, self.rect.bottom + 2, self.width, list_h)
-        panel = glass_face_surface(
-            self.width, list_h, top=(255, 255, 255),
-            bottom=(248, 250, 253), edge=PAL["border"], radius=8,
-            glossy=False, shadow=4)
+        panel = pygame.Surface((self.width, list_h), pygame.SRCALPHA)
+        pygame.draw.rect(panel, (255, 255, 255, 255),
+                         (0, 0, self.width, list_h), border_radius=6)
+        pygame.draw.rect(panel, (*hexc(PAL["border"]), 255),
+                         (0, 0, self.width, list_h), 1, border_radius=6)
         surf.blit(panel, list_rect.topleft)
         mouse = pygame.mouse.get_pos()
         mouse = (mouse[0], mouse[1] + self.app.scroll)
@@ -1232,95 +1219,95 @@ class ForgeApp:
         px = x0 + 130
         for btn in self.preset_btns:
             btn.rect = pygame.Rect(px, presets_y, pw, btn.size[1])
-            px += pw + 12
+            px += pw + 14
 
-        y = 142 + 22
+        y = 142 + 26
 
         def card(x, y, cw, ch):
             return pygame.Rect(x, y, cw, ch)
 
-        ch1, ch2, ch3, ch4 = 300, 340, 340, 340
+        ch1, ch2, ch3, ch4 = 320, 376, 376, 360
         if self.wide:
-            col_w = (content_w - 20) // 2
+            col_w = (content_w - 24) // 2
             self.card_dest = card(x0, y, col_w, ch1)
-            self.card_types = card(x0 + col_w + 20, y, col_w, ch1)
-            y2 = y + ch1 + 20
+            self.card_types = card(x0 + col_w + 24, y, col_w, ch1)
+            y2 = y + ch1 + 24
             self.card_content = card(x0, y2, col_w, ch2)
-            self.card_exec = card(x0 + col_w + 20, y2, col_w, ch4)
+            self.card_exec = card(x0 + col_w + 24, y2, col_w, ch4)
         else:
             self.card_dest = card(x0, y, content_w, ch1)
-            self.card_types = card(x0, y + ch1 + 20, content_w, 220)
-            self.card_content = card(x0, y + ch1 + 240, content_w, ch3)
-            self.card_exec = card(x0, y + ch1 + ch3 + 260, content_w, ch4)
+            self.card_types = card(x0, y + ch1 + 24, content_w, 236)
+            self.card_content = card(x0, y + ch1 + 280, content_w, ch3)
+            self.card_exec = card(x0, y + ch1 + ch3 + 304, content_w, ch4)
 
         c = self.card_dest
         roomy = c.w >= 604
-        self.lbl_dir_pos = (c.x + 24, c.y + 48)
-        self.btn_open.rect = pygame.Rect(c.right - 104, c.y + 70, 80, 30)
-        self.btn_browse.rect = pygame.Rect(c.right - 224, c.y + 70, 110, 30)
-        self.entry_dir.rect = pygame.Rect(c.x + 24, c.y + 70,
+        self.lbl_dir_pos = (c.x + 24, c.y + 68)
+        self.btn_open.rect = pygame.Rect(c.right - 104, c.y + 92, 80, 30)
+        self.btn_browse.rect = pygame.Rect(c.right - 224, c.y + 92, 110, 30)
+        self.entry_dir.rect = pygame.Rect(c.x + 24, c.y + 92,
                                           self.btn_browse.rect.x - c.x - 34, 30)
         if roomy:
-            self.lbl_count_pos = (c.x + 24, c.y + 122)
-            self.entry_count.rect = pygame.Rect(c.x + 24, c.y + 144, 120, 30)
-            self.lbl_size_pos = (c.x + 190, c.y + 122)
-            self.radio_fixed_pos.topleft = (c.x + 190, c.y + 148)
-            self.radio_random_pos.topleft = (c.x + 330, c.y + 148)
-            self.entry_fixed.rect = pygame.Rect(c.x + 190, c.y + 172, 100, 30)
-            self.drop_unit.rect = pygame.Rect(c.x + 300, c.y + 172, 90, 30)
-            self.entry_min.rect = pygame.Rect(c.x + 396, c.y + 172, 90, 30)
-            self.entry_max.rect = pygame.Rect(c.x + 492, c.y + 172, 90, 30)
-            self.lbl_total_pos = (c.x + 24, c.y + 226)
-            self.est_size_pos = (c.x + 130, c.y + 226)
+            self.lbl_count_pos = (c.x + 24, c.y + 146)
+            self.entry_count.rect = pygame.Rect(c.x + 24, c.y + 170, 120, 30)
+            self.lbl_size_pos = (c.x + 200, c.y + 146)
+            self.radio_fixed_pos.topleft = (c.x + 200, c.y + 176)
+            self.radio_random_pos.topleft = (c.x + 340, c.y + 176)
+            self.entry_fixed.rect = pygame.Rect(c.x + 200, c.y + 196, 100, 30)
+            self.drop_unit.rect = pygame.Rect(c.x + 310, c.y + 196, 90, 30)
+            self.entry_min.rect = pygame.Rect(c.x + 406, c.y + 196, 90, 30)
+            self.entry_max.rect = pygame.Rect(c.x + 502, c.y + 196, 90, 30)
+            self.lbl_total_pos = (c.x + 24, c.y + 254)
+            self.est_size_pos = (c.x + 130, c.y + 254)
         else:
-            self.lbl_count_pos = (c.x + 24, c.y + 122)
-            self.entry_count.rect = pygame.Rect(c.x + 24, c.y + 144, 120, 30)
-            self.radio_fixed_pos.topleft = (c.x + 170, c.y + 148)
-            self.radio_random_pos.topleft = (c.x + 300, c.y + 148)
-            self.lbl_size_pos = (c.x + 24, c.y + 186)
-            self.entry_fixed.rect = pygame.Rect(c.x + 24, c.y + 208, 100, 30)
-            self.drop_unit.rect = pygame.Rect(c.x + 130, c.y + 208, 90, 30)
-            self.entry_min.rect = pygame.Rect(c.x + 226, c.y + 208, 90, 30)
-            self.entry_max.rect = pygame.Rect(c.x + 322, c.y + 208, 90, 30)
-            self.lbl_total_pos = (c.x + 24, c.y + 258)
-            self.est_size_pos = (c.x + 130, c.y + 258)
+            self.lbl_count_pos = (c.x + 24, c.y + 136)
+            self.entry_count.rect = pygame.Rect(c.x + 24, c.y + 160, 120, 30)
+            self.radio_fixed_pos.topleft = (c.x + 180, c.y + 166)
+            self.radio_random_pos.topleft = (c.x + 310, c.y + 166)
+            self.lbl_size_pos = (c.x + 24, c.y + 200)
+            self.entry_fixed.rect = pygame.Rect(c.x + 28, c.y + 224, 100, 30)
+            self.drop_unit.rect = pygame.Rect(c.x + 134, c.y + 224, 90, 30)
+            self.entry_min.rect = pygame.Rect(c.x + 230, c.y + 224, 90, 30)
+            self.entry_max.rect = pygame.Rect(c.x + 326, c.y + 224, 90, 30)
+            self.lbl_total_pos = (c.x + 24, c.y + 264)
+            self.est_size_pos = (c.x + 130, c.y + 264)
 
         c = self.card_types
         pill_x = c.x + 24
-        pill_y = c.y + 52
+        pill_y = c.y + 76
         for pill in self.ext_pills:
             pill.rect = pygame.Rect(pill_x, pill_y, 76, 28)
             pill_x += 80
-            if pill_x + 76 > c.right - 24:
+            if pill_x + 76 > c.right - 28:
                 pill_x = c.x + 24
-                pill_y += 36
-        self.lbl_custom_pos = (c.x + 24, pill_y + 42)
-        self.entry_custom_ext.rect = pygame.Rect(c.x + 130, pill_y + 38, 200,
+                pill_y += 40
+        self.lbl_custom_pos = (c.x + 24, pill_y + 50)
+        self.entry_custom_ext.rect = pygame.Rect(c.x + 130, pill_y + 46, 200,
                                                  30)
-        self.custom_hint_pos = (c.x + 340, pill_y + 44)
+        self.custom_hint_pos = (c.x + 340, pill_y + 52)
 
         c = self.card_content
-        self.lbl_mode_pos = (c.x + 24, c.y + 46)
-        self.drop_mode.rect = pygame.Rect(c.x + 24, c.y + 68,
+        self.lbl_mode_pos = (c.x + 24, c.y + 68)
+        self.drop_mode.rect = pygame.Rect(c.x + 24, c.y + 92,
                                           min(430, c.w - 48), 30)
-        self.lbl_naming_pos = (c.x + 24, c.y + 116)
-        self.drop_naming.rect = pygame.Rect(c.x + 24, c.y + 138,
+        self.lbl_naming_pos = (c.x + 24, c.y + 146)
+        self.drop_naming.rect = pygame.Rect(c.x + 24, c.y + 170,
                                             min(430, c.w - 48), 30)
-        self.lbl_prefix_pos = (c.x + 24, c.y + 196)
-        self.entry_prefix.rect = pygame.Rect(c.x + 24, c.y + 218, 160, 30)
-        self.lbl_threads_pos = (c.x + 220, c.y + 196)
-        self.entry_threads.rect = pygame.Rect(c.x + 220, c.y + 218, 90, 30)
-        self.lbl_per_folder_pos = (c.x + 350, c.y + 198)
-        self.entry_per_folder.rect = pygame.Rect(c.x + 350, c.y + 218, 90, 30)
-        self.chk_subfolder.rect = pygame.Rect(c.x + 24, c.y + 278, 240, 26)
+        self.lbl_prefix_pos = (c.x + 24, c.y + 224)
+        self.entry_prefix.rect = pygame.Rect(c.x + 24, c.y + 248, 160, 30)
+        self.lbl_threads_pos = (c.x + 230, c.y + 224)
+        self.entry_threads.rect = pygame.Rect(c.x + 230, c.y + 248, 90, 30)
+        self.lbl_per_folder_pos = (c.x + 360, c.y + 226)
+        self.entry_per_folder.rect = pygame.Rect(c.x + 360, c.y + 248, 90, 30)
+        self.chk_subfolder.rect = pygame.Rect(c.x + 24, c.y + 316, 240, 26)
 
         c = self.card_exec
-        self.btn_start.rect = pygame.Rect(c.x + 24, c.y + 46, 220, 42)
-        self.btn_stop.rect = pygame.Rect(c.x + 260, c.y + 46, 140, 42)
-        self.progress_bar.rect = pygame.Rect(c.x + 24, c.y + 106,
+        self.btn_start.rect = pygame.Rect(c.x + 24, c.y + 56, 220, 42)
+        self.btn_stop.rect = pygame.Rect(c.x + 260, c.y + 56, 140, 42)
+        self.progress_bar.rect = pygame.Rect(c.x + 24, c.y + 122,
                                              min(380, c.w - 48), 26)
-        self.status_pos = (c.x + 24, c.y + 140)
-        kpi_y = c.y + 176
+        self.status_pos = (c.x + 24, c.y + 160)
+        kpi_y = c.y + 200
         kx = c.x + 24
         tile_w = min(136, (c.w - 48 - 18) // 4)
         self.kpi_rects = []
