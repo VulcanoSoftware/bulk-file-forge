@@ -45,7 +45,6 @@ jobs:
         run: >
           pyinstaller --clean --noconfirm --onefile --windowed
           --name BulkFileForge
-          --add-data "assets$(python -c 'import os; print(os.pathsep)')assets"
           main.py
 
       - name: Build app bundle (macOS)
@@ -53,7 +52,6 @@ jobs:
         run: >
           pyinstaller --clean --noconfirm --onedir --windowed
           --name BulkFileForge
-          --add-data "assets$(python -c 'import os; print(os.pathsep)')assets"
           main.py
 
       - name: Package artifact
