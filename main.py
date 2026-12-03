@@ -305,8 +305,9 @@ class FontBank:
         key = (size, bold)
         if key not in cls._cache:
             try:
-                font = pygame.font.SysFont("segoeui,arial,helvetica", size,
-                                           bold=bold)
+                font = pygame.font.SysFont(
+                    "segoeui,segoe ui,arial,verdana,helvetica,dejavusans,"
+                    "sans-serif", size, bold=bold)
             except Exception:
                 font = pygame.font.Font(None, size)
             cls._cache[key] = font
@@ -858,7 +859,14 @@ class Sparkline:
         pygame.draw.rect(bg, with_alpha(hexc(PAL["border"]), 200),
                          (0, 0, self.width, self.height), 1, border_radius=6)
         surf.blit(bg, self.rect.topleft)
+        ts = TextCache.render("MB/s", 11, False, PAL["fg_soft"])
+        surf.blit(ts, (self.rect.x + 8, self.rect.y + 5))
         if len(self.samples) < 2:
+            base_y = self.rect.bottom - 3
+            for x in range(self.rect.x + 4, self.rect.right - 4, 8):
+                pygame.draw.line(surf, with_alpha(hexc(PAL["border"]), 120),
+                                 (x, base_y), (min(x + 4, self.rect.right - 4),
+                                               base_y), 1)
             return
         peak = max(self.samples) or 1.0
         pts = []
