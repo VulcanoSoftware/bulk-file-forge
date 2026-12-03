@@ -665,9 +665,6 @@ class Dropdown:
             ts = TextCache.render(opt, 14, i == self.index, color)
             surf.blit(ts, (item.x + 8,
                            item.y + (line_h - ts.get_height()) // 2))
-        if len(self.options) > 6:
-            ts = TextCache.render("...", 14, False, PAL["fg_soft"])
-            surf.blit(ts, (list_rect.centerx - 8, list_rect.bottom - 18))
 
     def list_rect(self) -> pygame.Rect:
         list_h = min(len(self.options), 6) * 30 + 8
@@ -832,51 +829,6 @@ class ProgressBar:
                 if clip.w > 0:
                     surf.blit(shim, (sx, self.rect.y + 2),
                               area=pygame.Rect(clip.x - sx, 0, clip.w, fill_h))
-
-
-class Sparkline:
-    def __init__(self, app, width=180, height=44):
-        self.app = app
-        self.width = width
-        self.height = height
-        self.rect = pygame.Rect(0, 0, width, height)
-        self.samples: deque = deque(maxlen=80)
-
-    def reset(self):
-        self.samples.clear()
-
-    def push(self, value: float):
-        self.samples.append(value)
-
-    def draw(self, surf):
-        bg = pygame.Surface((self.width, self.height), pygame.SRCALPHA)
-        bg.fill((255, 255, 255, 110))
-        pygame.draw.rect(bg, with_alpha(hexc(PAL["border"]), 200),
-                         (0, 0, self.width, self.height), 1, border_radius=6)
-        surf.blit(bg, self.rect.topleft)
-        ts = TextCache.render("MB/s", 11, False, PAL["fg_soft"])
-        surf.blit(ts, (self.rect.x + 8, self.rect.y + 5))
-        if len(self.samples) < 2:
-            base_y = self.rect.bottom - 3
-            for x in range(self.rect.x + 4, self.rect.right - 4, 8):
-                pygame.draw.line(surf, with_alpha(hexc(PAL["border"]), 120),
-                                 (x, base_y), (min(x + 4, self.rect.right - 4),
-                                               base_y), 1)
-            return
-        peak = max(self.samples) or 1.0
-        pts = []
-        n = len(self.samples)
-        for i, v in enumerate(self.samples):
-            x = self.rect.x + 2 + (self.width - 6) * i / (n - 1)
-            y = self.rect.bottom - 3 - (self.height - 10) * (v / peak)
-            pts.append((x, max(self.rect.y + 2, y)))
-        pygame.draw.lines(surf, hexc(PAL["cyan"]), False, pts, 2)
-        if len(pts) >= 2:
-            pygame.draw.polygon(
-                surf, with_alpha(hexc(PAL["cyan"]), 45),
-                pts + [(pts[-1][0], self.rect.bottom - 2),
-                       (pts[0][0], self.rect.bottom - 2)],
-            )
 
 
 class Modal:
@@ -1253,7 +1205,6 @@ class ForgeApp:
         self.btn_stop.set_enabled(False)
 
         self.progress_bar = ProgressBar(self, width=420, height=26)
-        self.sparkline = Sparkline(self, width=200, height=48)
 
         self.radio_fixed_pos = pygame.Rect(0, 0, 16, 16)
         self.radio_random_pos = pygame.Rect(0, 0, 16, 16)
@@ -1366,14 +1317,8 @@ class ForgeApp:
         c = self.card_exec
         self.btn_start.rect = pygame.Rect(c.x + 24, c.y + 46, 220, 42)
         self.btn_stop.rect = pygame.Rect(c.x + 260, c.y + 46, 140, 42)
-        if self.wide:
-            self.sparkline.rect = pygame.Rect(c.right - 190, c.y + 98, 166, 44)
-            pb_w = min(380, self.sparkline.rect.x - 16 - (c.x + 24))
-        else:
-            self.sparkline.rect = pygame.Rect(c.right - 224, c.y + 106, 200,
-                                              48)
-            pb_w = min(380, c.w - 264)
-        self.progress_bar.rect = pygame.Rect(c.x + 24, c.y + 106, pb_w, 26)
+        self.progress_bar.rect = pygame.Rect(c.x + 24, c.y + 106,
+                                             min(380, c.w - 48), 26)
         self.status_pos = (c.x + 24, c.y + 140)
         kpi_y = c.y + 176
         kx = c.x + 24
@@ -1422,9 +1367,12 @@ class ForgeApp:
         surf = self.window
         surf.blit(self.bg, (0, 0))
 
-        surf.blit(self.hero_bolt, (self.x0, 28))
-        surf.blit(TextCache.render("Bulk File Forge", 28, True,
-                                   PAL["title_dark"]), self.title_pos)
+        tt = TextCache.render("Bulk File Forge", 28, True,
+                              PAL["title_dark"])
+        surf.blit(tt, self.title_pos)
+        surf.blit(self.hero_bolt,
+                  (self.x0, self.title_pos[1]
+                   + (tt.get_height() - self.hero_bolt.get_height()) // 2))
         st = TextCache.render(
             "Generate thousands of test files in seconds - pick a folder, "
             "set a size, press Start.", 15, False, PAL["fg_soft"])
@@ -1471,7 +1419,6 @@ class ForgeApp:
             pill.draw(csurf)
         self.chk_subfolder.draw(csurf)
         self.progress_bar.draw(csurf)
-        self.sparkline.draw(csurf)
         self._draw_radios(csurf)
         for btn in (self.btn_browse, self.btn_open, self.btn_start,
                     self.btn_stop):
@@ -1480,6 +1427,19 @@ class ForgeApp:
             dd.draw_list(csurf)
 
         surf.blit(csurf, (0, -self.scroll))
+
+        max_scroll = max(0, self.content_h + 260 - self.H)
+        if max_scroll > 0 and self.browser is None and self.modal is None:
+            track_h = self.H - 16
+            ratio = max(0.1, min(1.0, self.H / (self.content_h + 260)))
+            bar_h = max(40, int(track_h * ratio))
+            bar_y = 8 + int((track_h - bar_h) * self.scroll / max_scroll)
+            pygame.draw.rect(
+                surf, with_alpha(hexc(PAL["border"]), 130),
+                (self.W - 8, 8, 4, track_h), border_radius=2)
+            pygame.draw.rect(
+                surf, with_alpha(hexc(PAL["fg_soft"]), 170),
+                (self.W - 8, bar_y, 4, bar_h), border_radius=2)
 
         if self.browser is not None:
             self.browser.draw(surf)
@@ -1498,8 +1458,9 @@ class ForgeApp:
                 20, hexc(PAL["input_border"]), (255, 255, 255),
                 hexc(PAL["cyan"]) if selected else None)
             surf.blit(face, (rect.centerx - 10, rect.centery - 10))
-            surf.blit(TextCache.render(label, 14, True, PAL["fg"]),
-                      (rect.right + 8, rect.y - 2))
+            ts = TextCache.render(label, 14, True, PAL["fg"])
+            surf.blit(ts, (rect.right + 8,
+                           rect.centery - ts.get_height() // 2))
 
     def _draw_dest_card(self, surf):
         c = self.card_dest
@@ -1864,7 +1825,6 @@ class ForgeApp:
         self.stop_event.clear()
         self.btn_start.set_enabled(False)
         self.btn_stop.set_enabled(True)
-        self.sparkline.reset()
         self.progress_bar.set_progress(0, config["count"])
         self.stat_files = f"0 / {config['count']:,}"
         self.stat_data = "0.00 MB"
@@ -2147,7 +2107,6 @@ class ForgeApp:
 
         def _update():
             self.progress_bar.set_progress(files_done, total_files)
-            self.sparkline.push(speed_mbs)
             self.status_text = f"Writing: {current_name}"
             self.stat_files = f"{files_done:,} / {total_files:,}"
             self.stat_data = self._format_bytes(bytes_written)
@@ -2166,8 +2125,6 @@ class ForgeApp:
 
         mb_written = bytes_written / (1024 ** 2)
         speed_mbs = mb_written / elapsed
-        self.sparkline.push(speed_mbs)
-
         self.stat_files = f"{files_created:,} / {total_files:,}"
         self.stat_data = self._format_bytes(bytes_written)
         self.stat_speed = f"{speed_mbs:,.1f} MB/s"
@@ -2190,7 +2147,8 @@ class ForgeApp:
                 if event.type == pygame.QUIT:
                     self.running = False
                 elif event.type == pygame.VIDEORESIZE:
-                    self.W, self.H = event.w, event.h
+                    self.W = max(900, event.w)
+                    self.H = max(640, event.h)
                     self.window = pygame.display.set_mode(
                         (self.W, self.H), self.flags)
                     self.layout()
