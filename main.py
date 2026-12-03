@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Bulk File Forge — pygame Frutiger Aero edition.
+"""Bulk File Forge - simple flat file generator.
 
-A Windows 7 / Frutiger Aero style GUI (pygame) for bulk-generating test files.
+A simple, flat pygame GUI for bulk-generating test files.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ import pygame
 # Constants                                                                    #
 # --------------------------------------------------------------------------- #
 
-APP_TITLE = "Bulk File Forge — file generator"
+APP_TITLE = "Bulk File Forge - file generator"
 
 RANDOM_MODES = (
     "Random bytes (secure, realistic data)",
@@ -44,9 +44,9 @@ NAMING_PATTERNS = (
 UNITS = ("B", "KB", "MB", "GB")
 
 PRESET_BUTTONS = (
-    ("10 000 × 512 KB", 10000, 512, "KB", "preset_bolt.png"),
-    ("100 × 100 MB", 100, 100, "MB", "preset_box.png"),
-    ("1 × 10 GB stress", 1, 10, "GB", "preset_flame.png"),
+    ("10 000 x 512 KB", 10000, 512, "KB", "preset_bolt.png"),
+    ("100 x 100 MB", 100, 100, "MB", "preset_box.png"),
+    ("1 x 10 GB stress", 1, 10, "GB", "preset_flame.png"),
 )
 
 PRESET_EXTENSIONS = (
@@ -151,86 +151,25 @@ def glass_face_surface(
     glossy: bool = True,
     shadow: int = 0,
 ) -> pygame.Surface:
-    """Per-pixel Aero glass face with edge ring, gradient body, rim light and
-    an optional baked drop shadow. Rendered at SS then smoothscaled down.
-    Results are cached globally (identical params produce identical pixels)."""
+    """Ultra-simple flat face: solid fill plus a 1px rounded border.
+    The signature is kept for compatibility; top/bottom are mixed into
+    one color and glossy/shadow are ignored on purpose."""
     top = tuple(top)
     bottom = tuple(bottom)
     edge = tuple(edge)
-    key = ("glass", w, h, top, bottom, edge, radius, glossy, shadow)
+    key = ("flat", w, h, top, bottom, edge, radius)
     hit = _FACE_CACHE.get(key)
     if hit is not None:
         return hit
-
-    sw, sh = max(2, w * SS), max(2, h * SS)
-    hr = radius * SS
-    shadow_px = shadow * SS
-    full_w = sw + shadow_px * 2
-    full_h = sh + shadow_px * 2 + (shadow_px // 2 if shadow else 0)
-    surf = pygame.Surface((max(2, full_w), max(2, full_h)), pygame.SRCALPHA)
-
-    shadow_color = with_alpha(PAL["shadow"], 40)
-    for y in range(full_h):
-        by = y - shadow_px
-        if by < 0:
-            continue
-        i_left = corner_inset(by, sh, hr)
-        i_right = corner_inset(sh - 1 - by, sh, hr)
-        below = y - (shadow_px + sh)
-        if below > 0:
-            alpha = int(40 * max(0.0, 1.0 - below / max(1.0, shadow_px * 1.5)))
-        else:
-            alpha = 40
-        x0 = shadow_px - i_left
-        x1 = shadow_px + sw - i_right
-        if x1 > x0 and alpha > 0:
-            surf.fill(
-                (shadow_color[0], shadow_color[1], shadow_color[2], alpha),
-                (x0, y, x1 - x0, 1),
-            )
-
-    body = pygame.Surface((sw, sh), pygame.SRCALPHA)
-    mid = mix(top, bottom, 0.5)
-    for y in range(sh):
-        t = y / max(1, sh - 1)
-        if t < 0.5:
-            c = mix(top, mid, t / 0.5)
-        else:
-            c = mix(mid, bottom, (t - 0.5) / 0.5)
-        i_left = corner_inset(y, sh, hr)
-        i_right = corner_inset(sh - 1 - y, sh, hr)
-        span = sw - i_left - i_right
-        if span > 0:
-            body.fill((*c, 255), (i_left, y, span, 1))
-
-    edge_c = with_alpha(edge, 255)
-    for y in range(sh):
-        i_left = corner_inset(y, sh, hr)
-        i_right = corner_inset(sh - 1 - y, sh, hr)
-        if sw - i_left - i_right < 2:
-            continue
-        body.set_at((i_left, y), edge_c)
-        body.set_at((sw - 1 - i_right, y), edge_c)
-
-    if glossy and sh > 16:
-        gloss_h = int(sh * 0.45)
-        gloss = pygame.Surface((sw, gloss_h), pygame.SRCALPHA)
-        rr = min(hr, max(2, gloss_h // 2))
-        for y in range(gloss_h):
-            a = int(38 * (1.0 - y / max(1, gloss_h)))
-            i_left = corner_inset(y, gloss_h, rr)
-            i_right = corner_inset(gloss_h - 1 - y, gloss_h, rr)
-            span = sw - i_left - i_right
-            if span > 0:
-                gloss.fill((255, 255, 255, a), (i_left, y, span, 1))
-        body.blit(gloss, (0, 1))
-
-    surf.blit(body, (shadow_px, shadow_px))
-    if SS > 1:
-        surf = pygame.transform.smoothscale(
-            surf, (max(1, full_w // SS), max(1, full_h // SS))
-        )
+    surf = pygame.Surface((max(1, w), max(1, h)), pygame.SRCALPHA)
+    base = mix(top, bottom, 0.5)
+    pygame.draw.rect(surf, (*base, 255), (0, 0, w, h),
+                     border_radius=max(0, radius))
+    if radius:
+        pygame.draw.rect(surf, (*edge, 255), (0, 0, w, h), 1,
+                         border_radius=max(0, radius))
     return _cache_face(key, surf)
+
 
 
 def card_face_surface(w: int, h: int, radius: int = 12) -> pygame.Surface:
@@ -242,23 +181,16 @@ def card_face_surface(w: int, h: int, radius: int = 12) -> pygame.Surface:
         edge=PAL["border"],
         radius=radius,
         glossy=True,
-        shadow=6,
+        shadow=0,
     )
 
 
-def band_surface(w: int, h: int) -> pygame.Surface:
-    """Flat design: no decorative band; kept as a transparent no-op."""
-    return pygame.Surface((max(1, w), max(1, h) + 4), pygame.SRCALPHA)
-
-
 def bg_gradient_surface(w: int, h: int) -> pygame.Surface:
-    """Flat design: subtle neutral vertical gradient, nothing else."""
+    """Ultra-simple flat background: one solid neutral color."""
     surf = pygame.Surface((w, h))
-    top = hexc(PAL["bg_top"])
-    bottom = hexc(PAL["bg_bottom"])
-    for y in range(h):
-        surf.fill(mix(top, bottom, y / max(1, h - 1)), (0, y, w, 1))
+    surf.fill(mix(hexc(PAL["bg_top"]), hexc(PAL["bg_bottom"]), 0.5))
     return surf
+
 
 
 def aa_circle_face(size: int, ring, fill, dot=None, ring_w: int = 2):
@@ -607,7 +539,7 @@ class TextEntry:
         if text_surf.get_width() > max_text_w:
             while shown and FontBank.get(15).size(shown)[0] > max_text_w:
                 shown = shown[1:]
-            text_surf = TextCache.render("…" + shown, 15, False, PAL["fg"])
+            text_surf = TextCache.render("..." + shown, 15, False, PAL["fg"])
         ty = self.rect.y + (h - text_surf.get_height()) // 2
         surf.blit(text_surf, (self.rect.x + 8, ty))
         if self.focused:
@@ -734,8 +666,8 @@ class Dropdown:
             surf.blit(ts, (item.x + 8,
                            item.y + (line_h - ts.get_height()) // 2))
         if len(self.options) > 6:
-            ts = TextCache.render("…", 14, False, PAL["fg_soft"])
-            surf.blit(ts, (list_rect.centerx - 4, list_rect.bottom - 18))
+            ts = TextCache.render("...", 14, False, PAL["fg_soft"])
+            surf.blit(ts, (list_rect.centerx - 8, list_rect.bottom - 18))
 
     def list_rect(self) -> pygame.Rect:
         list_h = min(len(self.options), 6) * 30 + 8
@@ -1059,11 +991,11 @@ class FolderBrowser:
                          border_radius=4)
         shown = self.path
         while shown and FontBank.get(14).size(shown)[0] > path_rect.w - 16:
-            shown = shown[4:] if shown.startswith("…") else shown[1:]
-        surf.blit(TextCache.render("…" + shown if shown != self.path else
+            shown = shown[6:] if shown.startswith("...") else shown[1:]
+        surf.blit(TextCache.render("..." + shown if shown != self.path else
                                    shown, 14, False, PAL["fg"]),
                   (path_rect.x + 8, path_rect.y + 7))
-        self.btn_up = GlassButton(self.app, "↑ Up", size=(80, 30))
+        self.btn_up = GlassButton(self.app, "Up", size=(80, 30))
         self.btn_up.rect = pygame.Rect(panel.x + 24, panel.y + 92, 80, 30)
         self.btn_up.on_click = self.up
         self.btn_use = GlassButton(self.app, "Use this folder", size=(160, 32),
@@ -1193,10 +1125,8 @@ class ForgeApp:
         self.scroll = 0
         self.content_h = 0
         self.wide = self.W >= 1060
-        self._band_cache: dict = {}
         self._bg_cache: dict = {}
         self.bg = None
-        self.band = None
         try:
             pygame.scrap.init()
         except Exception:
@@ -1241,7 +1171,7 @@ class ForgeApp:
         self.thread_count = str(min(32, (os.cpu_count() or 4) * 2))
         self.random_mode_index = 0
 
-        self.status_text = "Engine idle — ready to generate."
+        self.status_text = "Engine idle - ready to generate."
         self.stat_files = "0 / 0"
         self.stat_data = "0.00 MB"
         self.stat_speed = "0.0 MB/s"
@@ -1309,13 +1239,13 @@ class ForgeApp:
                                       self.subfolder_split)
 
         self.btn_start = GlassButton(
-            self, "▶ Generate files", size=(220, 42), kind="green",
+            self, "Generate files", size=(220, 42), kind="green",
             icon=icon_surface("btn_play.png", 22),
             icon_disabled=icon_surface("btn_play_disabled.png", 22),
             text_size=17)
         self.btn_start.on_click = self._start_generation
         self.btn_stop = GlassButton(
-            self, "■ Stop", size=(140, 42), kind="red",
+            self, "Stop", size=(140, 42), kind="red",
             icon=icon_surface("btn_stop.png", 22),
             icon_disabled=icon_surface("btn_stop_disabled.png", 22),
             text_size=17)
@@ -1460,10 +1390,8 @@ class ForgeApp:
                              self.card_dest.bottom) + 24
         max_scroll = max(0, self.content_h + 260 - self.H)
         self.scroll = max(0, min(self.scroll, max_scroll))
-        self._band_cache.clear()
         self._bg_cache.clear()
         self.bg = None
-        self.band = None
         self.content_surf = None
 
     def _ensure_backgrounds(self):
@@ -1476,13 +1404,6 @@ class ForgeApp:
                 self._bg_cache[key] = self.bg
                 if len(self._bg_cache) > 3:
                     self._bg_cache.pop(next(iter(self._bg_cache)))
-        if self.band is None or self.band.get_width() != self.W:
-            key = ("band", self.W)
-            if key in self._band_cache:
-                self.band = self._band_cache[key]
-            else:
-                self.band = band_surface(self.W, 142)
-                self._band_cache[key] = self.band
 
     # ------------------------------------------------------------------ #
     # Drawing                                                             #
@@ -1500,13 +1421,12 @@ class ForgeApp:
         self._ensure_backgrounds()
         surf = self.window
         surf.blit(self.bg, (0, 0))
-        surf.blit(self.band, (0, 0))
 
         surf.blit(self.hero_bolt, (self.x0, 28))
-        surf.blit(TextCache.render("⚡ Bulk File Forge", 28, True,
+        surf.blit(TextCache.render("Bulk File Forge", 28, True,
                                    PAL["title_dark"]), self.title_pos)
         st = TextCache.render(
-            "Generate thousands of test files in seconds — pick a folder, "
+            "Generate thousands of test files in seconds - pick a folder, "
             "set a size, press Start.", 15, False, PAL["fg_soft"])
         surf.blit(st, self.subtitle_pos)
         surf.blit(TextCache.render("Quick presets:", 15, True, PAL["fg"]),
@@ -1632,7 +1552,7 @@ class ForgeApp:
                 self.kpi_rects, kpis):
             tile = glass_face_surface(
                 rect.w, rect.h, top=(255, 255, 255), bottom=(246, 249, 252),
-                edge=PAL["border"], radius=8, glossy=True, shadow=3)
+                edge=PAL["border"], radius=8, glossy=True, shadow=0)
             surf.blit(tile, rect.topleft)
             icon = self.kpi_icons[kpi_key]
             if rect.w >= 128:
@@ -1950,7 +1870,7 @@ class ForgeApp:
         self.stat_data = "0.00 MB"
         self.stat_speed = "0.0 MB/s"
         self.stat_time = "0.0s"
-        self.status_text = "Engine idle — ready to generate."
+        self.status_text = "Engine idle - ready to generate."
 
         self.worker_thread = threading.Thread(
             target=self._generation_worker,
@@ -2256,7 +2176,7 @@ class ForgeApp:
         if error_msg:
             self.status_text = f"Generation failed: {error_msg}"
         elif was_stopped:
-            self.status_text = f"Stopped — {files_created:,} files written."
+            self.status_text = f"Stopped - {files_created:,} files written."
         else:
             self.status_text = "Done! Files are ready in the output folder."
 
