@@ -169,16 +169,21 @@ def glass_face_surface(
     full_h = sh + shadow_px * 2 + (shadow_px // 2 if shadow else 0)
     surf = pygame.Surface((max(2, full_w), max(2, full_h)), pygame.SRCALPHA)
 
-    shadow_color = with_alpha(PAL["shadow"], 45)
+    shadow_color = with_alpha(PAL["shadow"], 40)
     for y in range(full_h):
         by = y - shadow_px
+        if by < 0:
+            continue
         i_left = corner_inset(by, sh, hr)
         i_right = corner_inset(sh - 1 - by, sh, hr)
-        fade = 1.0 - min(1.0, abs(y - (shadow_px + sh / 2)) / max(1.0, sh))
-        alpha = int(45 * max(0.25, fade))
+        below = y - (shadow_px + sh)
+        if below > 0:
+            alpha = int(40 * max(0.0, 1.0 - below / max(1.0, shadow_px * 1.5)))
+        else:
+            alpha = 40
         x0 = shadow_px - i_left
         x1 = shadow_px + sw - i_right
-        if x1 > x0:
+        if x1 > x0 and alpha > 0:
             surf.fill(
                 (shadow_color[0], shadow_color[1], shadow_color[2], alpha),
                 (x0, y, x1 - x0, 1),
@@ -254,6 +259,70 @@ def bg_gradient_surface(w: int, h: int) -> pygame.Surface:
     for y in range(h):
         surf.fill(mix(top, bottom, y / max(1, h - 1)), (0, y, w, 1))
     return surf
+
+
+def aa_circle_face(size: int, ring, fill, dot=None, ring_w: int = 2):
+    key = ("aacirc", size, tuple(ring), tuple(fill),
+           tuple(dot) if dot else None, ring_w)
+    hit = _FACE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    ss = 4
+    big = pygame.Surface((size * ss, size * ss), pygame.SRCALPHA)
+    c = size * ss // 2
+    r = size * ss // 2 - ss
+    pygame.draw.circle(big, (*fill, 255), (c, c), r)
+    pygame.draw.circle(big, (*ring, 255), (c, c), r, ring_w * ss)
+    if dot is not None:
+        pygame.draw.circle(big, (*dot, 255), (c, c), max(2 * ss, r - 3 * ss))
+    surf = pygame.transform.smoothscale(big, (size, size))
+    return _cache_face(key, surf)
+
+
+def aa_check_surface(w: int, h: int, color):
+    key = ("chkmark", w, h, tuple(color))
+    hit = _FACE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    ss = 4
+    big = pygame.Surface((w * ss, h * ss), pygame.SRCALPHA)
+    pygame.draw.lines(
+        big, (*color, 255), False,
+        [(4 * ss, 10 * ss), (8 * ss, 15 * ss), (16 * ss, 5 * ss)], 3 * ss,
+    )
+    surf = pygame.transform.smoothscale(big, (w, h))
+    return _cache_face(key, surf)
+
+
+def aa_arrow_surface(color):
+    key = ("arrowdn", tuple(color))
+    hit = _FACE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    ss = 4
+    big = pygame.Surface((12 * ss, 8 * ss), pygame.SRCALPHA)
+    pygame.draw.polygon(big, (*color, 255),
+                        [(0, 0), (12 * ss - 1, 0), (6 * ss, 7 * ss)])
+    surf = pygame.transform.smoothscale(big, (12, 8))
+    return _cache_face(key, surf)
+
+
+def checkbox_face(w: int, h: int, state: str):
+    key = ("chkbox", w, h, state)
+    hit = _FACE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    if state == "checked":
+        top = bottom = hexc(PAL["emerald"])
+        edge = hexc(PAL["emerald_dark"])
+    elif state == "hover":
+        top, bottom, edge = (250, 252, 254), (240, 244, 249), (176, 186, 198)
+    else:
+        top, bottom, edge = (255, 255, 255), (246, 248, 251), \
+            hexc(PAL["input_border"])
+    face = glass_face_surface(w, h, top=top, bottom=bottom, edge=edge,
+                              radius=5, glossy=False, shadow=0)
+    return _cache_face(key, face)
 
 
 def _asset_path(name: str) -> str:
@@ -636,12 +705,8 @@ class Dropdown:
         text_surf = TextCache.render(self.value, 14, False, PAL["fg"])
         ty = self.rect.y + (h - text_surf.get_height()) // 2
         surf.blit(text_surf, (self.rect.x + 10, ty))
-        ax = self.rect.right - 22
-        ay = self.rect.centery
-        pygame.draw.polygon(
-            surf, hexc(PAL["cyan_dark"]),
-            [(ax, ay - 2), (ax + 10, ay - 2), (ax + 5, ay + 5)],
-        )
+        surf.blit(aa_arrow_surface(hexc(PAL["fg_soft"])),
+                  (self.rect.right - 23, self.rect.centery - 4))
 
     def draw_list(self, surf):
         if not self.open:
@@ -707,14 +772,12 @@ class Checkbox:
     def draw(self, surf):
         box = pygame.Rect(self.rect.x, self.rect.y, 20, 20)
         state = "hover" if self.hover else "normal"
-        face = button_face(box.w, box.h, "glass", state)
-        surf.blit(face, box.topleft)
         if self.checked:
-            pygame.draw.lines(
-                surf, hexc(PAL["emerald_dark"]), False,
-                [(box.x + 4, box.y + 10), (box.x + 8, box.y + 15),
-                 (box.x + 16, box.y + 5)], 3,
-            )
+            surf.blit(checkbox_face(box.w, box.h, "checked"), box.topleft)
+            surf.blit(aa_check_surface(box.w, box.h, (255, 255, 255)),
+                      box.topleft)
+        else:
+            surf.blit(checkbox_face(box.w, box.h, state), box.topleft)
         ts = TextCache.render(self.label, 15, False, PAL["fg"])
         surf.blit(ts, (box.right + 8, self.rect.y + (26 - ts.get_height()) // 2))
 
@@ -1284,10 +1347,11 @@ class ForgeApp:
         self.subtitle_pos = (x0 + 54, 68)
         presets_y = 100
         self.presets_label_pos = (x0 + 2, presets_y + 8)
+        pw = min(170, max(140, (w - 194) // 3))
         px = x0 + 130
         for btn in self.preset_btns:
-            btn.rect = pygame.Rect(px, presets_y, btn.size[0], btn.size[1])
-            px += btn.size[0] + 12
+            btn.rect = pygame.Rect(px, presets_y, pw, btn.size[1])
+            px += pw + 12
 
         y = 142 + 22
 
@@ -1309,23 +1373,36 @@ class ForgeApp:
             self.card_exec = card(x0, y + ch1 + ch3 + 260, content_w, ch4)
 
         c = self.card_dest
+        roomy = c.w >= 604
         self.lbl_dir_pos = (c.x + 24, c.y + 48)
-        self.entry_dir.rect = pygame.Rect(c.x + 24, c.y + 70, c.w - 270, 30)
-        self.btn_browse.rect = pygame.Rect(self.entry_dir.rect.right + 10,
-                                           c.y + 70, 110, 30)
-        self.btn_open.rect = pygame.Rect(self.btn_browse.rect.right + 10,
-                                         c.y + 70, 80, 30)
-        self.lbl_count_pos = (c.x + 24, c.y + 122)
-        self.entry_count.rect = pygame.Rect(c.x + 24, c.y + 144, 120, 30)
-        self.lbl_size_pos = (c.x + 190, c.y + 122)
-        self.radio_fixed_pos.topleft = (c.x + 190, c.y + 148)
-        self.radio_random_pos.topleft = (c.x + 330, c.y + 148)
-        self.entry_fixed.rect = pygame.Rect(c.x + 190, c.y + 172, 100, 30)
-        self.drop_unit.rect = pygame.Rect(c.x + 300, c.y + 172, 90, 30)
-        self.entry_min.rect = pygame.Rect(c.x + 396, c.y + 172, 90, 30)
-        self.entry_max.rect = pygame.Rect(c.x + 492, c.y + 172, 90, 30)
-        self.lbl_total_pos = (c.x + 24, c.y + 226)
-        self.est_size_pos = (c.x + 130, c.y + 226)
+        self.btn_open.rect = pygame.Rect(c.right - 104, c.y + 70, 80, 30)
+        self.btn_browse.rect = pygame.Rect(c.right - 224, c.y + 70, 110, 30)
+        self.entry_dir.rect = pygame.Rect(c.x + 24, c.y + 70,
+                                          self.btn_browse.rect.x - c.x - 34, 30)
+        if roomy:
+            self.lbl_count_pos = (c.x + 24, c.y + 122)
+            self.entry_count.rect = pygame.Rect(c.x + 24, c.y + 144, 120, 30)
+            self.lbl_size_pos = (c.x + 190, c.y + 122)
+            self.radio_fixed_pos.topleft = (c.x + 190, c.y + 148)
+            self.radio_random_pos.topleft = (c.x + 330, c.y + 148)
+            self.entry_fixed.rect = pygame.Rect(c.x + 190, c.y + 172, 100, 30)
+            self.drop_unit.rect = pygame.Rect(c.x + 300, c.y + 172, 90, 30)
+            self.entry_min.rect = pygame.Rect(c.x + 396, c.y + 172, 90, 30)
+            self.entry_max.rect = pygame.Rect(c.x + 492, c.y + 172, 90, 30)
+            self.lbl_total_pos = (c.x + 24, c.y + 226)
+            self.est_size_pos = (c.x + 130, c.y + 226)
+        else:
+            self.lbl_count_pos = (c.x + 24, c.y + 122)
+            self.entry_count.rect = pygame.Rect(c.x + 24, c.y + 144, 120, 30)
+            self.radio_fixed_pos.topleft = (c.x + 170, c.y + 148)
+            self.radio_random_pos.topleft = (c.x + 300, c.y + 148)
+            self.lbl_size_pos = (c.x + 24, c.y + 186)
+            self.entry_fixed.rect = pygame.Rect(c.x + 24, c.y + 208, 100, 30)
+            self.drop_unit.rect = pygame.Rect(c.x + 130, c.y + 208, 90, 30)
+            self.entry_min.rect = pygame.Rect(c.x + 226, c.y + 208, 90, 30)
+            self.entry_max.rect = pygame.Rect(c.x + 322, c.y + 208, 90, 30)
+            self.lbl_total_pos = (c.x + 24, c.y + 258)
+            self.est_size_pos = (c.x + 130, c.y + 258)
 
         c = self.card_types
         pill_x = c.x + 24
@@ -1343,9 +1420,11 @@ class ForgeApp:
 
         c = self.card_content
         self.lbl_mode_pos = (c.x + 24, c.y + 46)
-        self.drop_mode.rect = pygame.Rect(c.x + 24, c.y + 68, 430, 30)
+        self.drop_mode.rect = pygame.Rect(c.x + 24, c.y + 68,
+                                          min(430, c.w - 48), 30)
         self.lbl_naming_pos = (c.x + 24, c.y + 116)
-        self.drop_naming.rect = pygame.Rect(c.x + 24, c.y + 138, 430, 30)
+        self.drop_naming.rect = pygame.Rect(c.x + 24, c.y + 138,
+                                            min(430, c.w - 48), 30)
         self.lbl_prefix_pos = (c.x + 24, c.y + 196)
         self.entry_prefix.rect = pygame.Rect(c.x + 24, c.y + 218, 160, 30)
         self.lbl_threads_pos = (c.x + 220, c.y + 196)
@@ -1357,20 +1436,23 @@ class ForgeApp:
         c = self.card_exec
         self.btn_start.rect = pygame.Rect(c.x + 24, c.y + 46, 220, 42)
         self.btn_stop.rect = pygame.Rect(c.x + 260, c.y + 46, 140, 42)
-        self.progress_bar.rect = pygame.Rect(c.x + 24, c.y + 106, 380, 26)
-        self.status_pos = (c.x + 24, c.y + 140)
-        kpi_y = c.y + 176
-        kx = c.x + 24
-        self.kpi_rects = []
-        for key in ("files", "data", "speed", "time"):
-            rect = pygame.Rect(kx, kpi_y, 136, 92)
-            self.kpi_rects.append((key, rect))
-            kx += 142
         if self.wide:
-            self.sparkline.rect = pygame.Rect(c.x + 420, c.y + 98, 166, 44)
+            self.sparkline.rect = pygame.Rect(c.right - 190, c.y + 98, 166, 44)
+            pb_w = min(380, self.sparkline.rect.x - 16 - (c.x + 24))
         else:
             self.sparkline.rect = pygame.Rect(c.right - 224, c.y + 106, 200,
                                               48)
+            pb_w = min(380, c.w - 264)
+        self.progress_bar.rect = pygame.Rect(c.x + 24, c.y + 106, pb_w, 26)
+        self.status_pos = (c.x + 24, c.y + 140)
+        kpi_y = c.y + 176
+        kx = c.x + 24
+        tile_w = min(136, (c.w - 48 - 18) // 4)
+        self.kpi_rects = []
+        for key in ("files", "data", "speed", "time"):
+            rect = pygame.Rect(kx, kpi_y, tile_w, 92)
+            self.kpi_rects.append((key, rect))
+            kx += tile_w + 6
 
         self.content_h = max(self.card_content.bottom,
                              self.card_exec.bottom,
@@ -1492,11 +1574,10 @@ class ForgeApp:
             (self.radio_random_pos, "Random range",
              self.size_mode == "range"),
         ):
-            pygame.draw.circle(surf, (255, 255, 255), rect.center, 9)
-            pygame.draw.circle(surf, hexc(PAL["input_border"]), rect.center,
-                               9, 2)
-            if selected:
-                pygame.draw.circle(surf, hexc(PAL["cyan"]), rect.center, 5)
+            face = aa_circle_face(
+                20, hexc(PAL["input_border"]), (255, 255, 255),
+                hexc(PAL["cyan"]) if selected else None)
+            surf.blit(face, (rect.centerx - 10, rect.centery - 10))
             surf.blit(TextCache.render(label, 14, True, PAL["fg"]),
                       (rect.right + 8, rect.y - 2))
 
@@ -1554,11 +1635,18 @@ class ForgeApp:
                 edge=PAL["border"], radius=8, glossy=True, shadow=3)
             surf.blit(tile, rect.topleft)
             icon = self.kpi_icons[kpi_key]
-            surf.blit(icon, (rect.x + 10, rect.y + 10))
-            surf.blit(TextCache.render(caption, 12, False, PAL["fg_soft"]),
-                      (rect.x + 48, rect.y + 14))
+            if rect.w >= 128:
+                surf.blit(icon, (rect.x + 10, rect.y + 10))
+                surf.blit(TextCache.render(caption, 12, False, PAL["fg_soft"]),
+                          (rect.x + 48, rect.y + 14))
+                vy = rect.y + 50
+            else:
+                surf.blit(icon, (rect.x + 10, rect.y + 8))
+                surf.blit(TextCache.render(caption, 11, False, PAL["fg_soft"]),
+                          (rect.x + 10, rect.y + 42))
+                vy = rect.y + 58
             vs = TextCache.render(value, 17, True, PAL["title_dark"])
-            surf.blit(vs, (rect.x + 12, rect.y + 50))
+            surf.blit(vs, (rect.x + 12, vy))
             pygame.draw.rect(
                 surf, with_alpha(KPI_ACCENTS[kpi_key], 170),
                 (rect.x + 12, rect.bottom - 9, rect.w - 24, 3),
@@ -2198,6 +2286,15 @@ class ForgeApp:
 
 def main():
     os.environ.setdefault("SDL_VIDEO_CENTERED", "1")
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            try:
+                ctypes.windll.user32.SetProcessDPIAware()
+            except Exception:
+                pass
     ForgeApp().run()
 
 
