@@ -121,7 +121,8 @@ jobs:
         with:
           tag_name: latest
           name: Latest Build
-          prerelease: true
+          prerelease: false
+          make_latest: true
           body: |
             Automated build of commit [`${{ steps.meta.outputs.short }}`](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}).
             **Commit:** ${{ steps.meta.outputs.msg }}
@@ -137,13 +138,27 @@ jobs:
         with:
           tag_name: build-${{ steps.meta.outputs.short }}
           name: Build ${{ steps.meta.outputs.short }} — ${{ steps.meta.outputs.stamp }}
-          prerelease: true
+          prerelease: false
+          make_latest: false
           body: |
             Permanent build archive for commit [`${{ steps.meta.outputs.short }}`](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}).
             **Commit:** ${{ steps.meta.outputs.msg }}
             **Built:** ${{ steps.meta.outputs.stamp }}
           files: dist/*
           fail_on_unmatched_files: true
+
+      - name: Clear Pre-release badges on build releases
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tags=$(gh api "repos/${{ github.repository }}/releases?per_page=100" \
+            --jq '.[] | select(.prerelease) | select(.tag_name == "latest" or (.tag_name | startswith("build-"))) | .tag_name')
+          for tag in $tags; do
+            id=$(gh api "repos/${{ github.repository }}/releases/tags/$tag" --jq '.id')
+            gh api -X PATCH "repos/${{ github.repository }}/releases/$id" \
+              -F prerelease=false --silent
+          done
 
       - name: Publish version release
         if: startsWith(github.ref, 'refs/tags/v')
