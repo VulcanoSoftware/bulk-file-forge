@@ -275,7 +275,7 @@ def band_surface(w: int, h: int) -> pygame.Surface:
         t = (y - horizon) / max(1, sh - horizon)
         surf.fill((255, 255, 255, int(26 * (1.0 - t))), (0, y, sw, 1))
     streaks = pygame.Surface((sw, sh), pygame.SRCALPHA)
-    for k, (frac, alpha) in enumerate(((0.16, 26), (0.36, 18), (0.62, 14))):
+    for k, (frac, alpha) in enumerate(((0.16, 13), (0.36, 9), (0.62, 7))):
         y0 = int(sh * frac)
         x0 = int(sw * (0.04 + 0.20 * k))
         ln = int(sw * 0.32)
@@ -320,28 +320,30 @@ def bg_gradient_surface(w: int, h: int) -> pygame.Surface:
                 continue
             pygame.draw.circle(fx, (*color, a), (cx, cy), rad)
 
-    glow(int(w * 0.82), int(h * 0.08), int(w * 0.40), (255, 255, 255), 110)
-    glow(int(w * 0.10), int(h * 0.45), int(w * 0.28), (110, 225, 185), 60)
-    glow(int(w * 0.60), int(h * 0.98), int(w * 0.36), (150, 200, 255), 70)
+    glow(int(w * 0.82), int(h * 0.08), int(w * 0.40), (255, 255, 255), 90)
+    glow(int(w * 0.10), int(h * 0.45), int(w * 0.28), (110, 225, 185), 50)
+    glow(int(w * 0.60), int(h * 0.98), int(w * 0.36), (150, 200, 255), 60)
     surf.blit(fx, (0, 0))
 
-    ribbons = pygame.Surface((w, h), pygame.SRCALPHA)
-    for idx in range(7):
-        base_y = h * (0.16 + 0.115 * idx)
-        amp = h * (0.040 + 0.012 * (idx % 3))
-        freq = 0.9 + 0.35 * (idx % 4)
+    rw, rh = max(2, w // 2), max(2, h // 2)
+    ribbons = pygame.Surface((rw, rh), pygame.SRCALPHA)
+    for idx in range(5):
+        base_y = rh * (0.18 + 0.16 * idx)
+        amp = rh * (0.055 + 0.018 * (idx % 3))
+        freq = 0.7 + 0.35 * (idx % 3)
         phase = rng.uniform(0, 6.28)
-        drift = rng.uniform(-h * 0.05, h * 0.05)
-        thick = max(2, int(h * rng.uniform(0.010, 0.028)))
-        col = (255, 255, 255) if idx % 2 == 0 else (208, 246, 255)
-        alpha = rng.randint(9, 20)
+        drift = rng.uniform(-rh * 0.05, rh * 0.05)
+        thick = max(2, int(rh * rng.uniform(0.020, 0.050)))
+        col = (255, 255, 255) if idx % 2 == 0 else (208, 244, 255)
+        alpha = rng.randint(10, 22)
         pts_top, pts_bot = [], []
-        for x in range(-4, w + 5, 6):
-            yv = (base_y + drift * (x / max(1, w))
-                  + amp * math.sin(x / max(1.0, w) * math.pi * freq + phase))
+        for x in range(-2, rw + 3, 4):
+            yv = (base_y + drift * (x / max(1.0, rw))
+                  + amp * math.sin(x / max(1.0, rw) * math.pi * freq + phase))
             pts_top.append((x, yv))
             pts_bot.append((x, yv + thick))
         pygame.draw.polygon(ribbons, (*col, alpha), pts_top + pts_bot[::-1])
+    ribbons = pygame.transform.smoothscale(ribbons, (max(1, w), max(1, h)))
     surf.blit(ribbons, (0, 0))
     return surf
 
@@ -395,8 +397,9 @@ class FontBank:
         key = (size, bold)
         if key not in cls._cache:
             try:
-                font = pygame.font.SysFont("segoeui,arial,helvetica", size,
-                                           bold=bold)
+                font = pygame.font.SysFont(
+                    "segoeui,segoe ui,arial,verdana,helvetica,dejavusans,"
+                    "sans-serif", size, bold=bold)
             except Exception:
                 font = pygame.font.Font(None, size)
             cls._cache[key] = font
@@ -428,15 +431,31 @@ def draw_text(surf, text, pos, size=14, bold=False, color=(30, 52, 74)):
     surf.blit(TextCache.render(text, size, bold, tuple(color)), pos)
 
 
+_GLOW_CACHE: dict = {}
+_GLOW_ORDER: deque = deque()
+
+
 def draw_text_glow(surf, text, pos, size, bold=True, color=(24, 44, 66),
-                   glow=(255, 255, 255), glow_alpha=150):
-    """Dark text with a soft white halo behind it (Aero headline look)."""
-    halo = FontBank.get(size, bold).render(text, True, glow)
-    halo.set_alpha(glow_alpha)
-    x, y = pos
-    for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2),
-                   (-1, -1), (1, -1), (-1, 1), (1, 1)):
-        surf.blit(halo, (x + dx, y + dy))
+                   glow=(255, 255, 255), glow_alpha=125):
+    """Dark text over a soft, pre-blurred white halo (Aero headline look)."""
+    key = (text, size, bold, tuple(glow))
+    halo = _GLOW_CACHE.get(key)
+    if halo is None:
+        base = FontBank.get(size, bold).render(text, True, glow)
+        w, h = base.get_size()
+        tmp = pygame.Surface((w + 12, h + 12), pygame.SRCALPHA)
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1),
+                       (-1, -1), (1, -1), (-1, 1), (1, 1)):
+            tmp.blit(base, (6 + dx, 6 + dy))
+        up = pygame.transform.smoothscale(
+            tmp, (tmp.get_width() * 2, tmp.get_height() * 2))
+        halo = pygame.transform.smoothscale(up, tmp.get_size())
+        halo.set_alpha(glow_alpha)
+        _GLOW_CACHE[key] = halo
+        _GLOW_ORDER.append(key)
+        while len(_GLOW_ORDER) > 16:
+            _GLOW_CACHE.pop(_GLOW_ORDER.popleft(), None)
+    surf.blit(halo, (pos[0] - 6, pos[1] - 6))
     surf.blit(TextCache.render(text, size, bold, tuple(color)), pos)
 
 
@@ -1003,7 +1022,14 @@ class Sparkline:
         pygame.draw.rect(bg, with_alpha(hexc(PAL["border"]), 200),
                          (0, 0, self.width, self.height), 1, border_radius=6)
         surf.blit(bg, self.rect.topleft)
+        ts = TextCache.render("MB/s", 11, False, PAL["fg_soft"])
+        surf.blit(ts, (self.rect.x + 8, self.rect.y + 5))
         if len(self.samples) < 2:
+            base_y = self.rect.bottom - 3
+            for x in range(self.rect.x + 4, self.rect.right - 4, 8):
+                pygame.draw.line(surf, with_alpha(hexc(PAL["border"]), 120),
+                                 (x, base_y), (min(x + 4, self.rect.right - 4),
+                                               base_y), 1)
             return
         peak = max(self.samples) or 1.0
         pts = []
