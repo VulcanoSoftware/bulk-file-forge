@@ -16,6 +16,8 @@ Ready-to-run binaries are built automatically on every commit:
 
 Grab them from the [Releases](https://github.com/VulcanoSoftware/bulk-file-forge/releases) page, or from the artifacts of any [Actions](https://github.com/VulcanoSoftware/bulk-file-forge/actions) run.
 
+The **Latest Build** release always points at the newest commit, and every commit to `main` also gets its own permanent `build-<sha>` release, so older builds stay downloadable.
+
 ## ✨ Features
 
 - **Multithreaded engine** — up to 128 worker threads, auto-tuned to your CPU
