@@ -300,6 +300,56 @@ def app_icon() -> pygame.Surface:
     return icon_surface("app_icon.png", 64)
 
 
+_native_icon_handles: dict = {}
+
+
+def _windows_icon_handles() -> tuple:
+    """Load big/small HICONs from the .ico file (cached)."""
+    if "big" in _native_icon_handles:
+        return _native_icon_handles["big"], _native_icon_handles["small"]
+    big = small = 0
+    try:
+        import ctypes
+        path = _asset_path("app_icon.ico")
+        LR_LOADFROMFILE = 0x00000010
+        IMAGE_ICON = 1
+        big = ctypes.windll.user32.LoadImageW(
+            None, path, IMAGE_ICON, 64, 64, LR_LOADFROMFILE)
+        small = ctypes.windll.user32.LoadImageW(
+            None, path, IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+    except Exception:
+        big = small = 0
+    _native_icon_handles["big"] = big
+    _native_icon_handles["small"] = small
+    return big, small
+
+
+def apply_native_window_icon():
+    """Set the title-bar/taskbar icon through WM_SETICON.
+
+    SDL's own icon handling can render a black square in the Windows
+    taskbar; loading the .ico directly gives correct alpha blending."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        hwnd = pygame.display.get_wm_info().get("window")
+        if not hwnd:
+            return
+        WM_SETICON = 0x0080
+        ICON_BIG = 1
+        ICON_SMALL = 0
+        big, small = _windows_icon_handles()
+        if big:
+            ctypes.windll.user32.SendMessageW(
+                hwnd, WM_SETICON, ICON_BIG, big)
+        if small:
+            ctypes.windll.user32.SendMessageW(
+                hwnd, WM_SETICON, ICON_SMALL, small)
+    except Exception:
+        pass
+
+
 # --------------------------------------------------------------------------- #
 # Fonts & text cache                                                           #
 # --------------------------------------------------------------------------- #
@@ -1046,9 +1096,11 @@ class ForgeApp:
     def __init__(self):
         pygame.init()
         pygame.display.set_caption(APP_TITLE)
-        pygame.display.set_icon(app_icon())
+        if sys.platform != "win32":
+            pygame.display.set_icon(app_icon())
         self.flags = pygame.RESIZABLE
         self.window = pygame.display.set_mode((1280, 900), self.flags)
+        apply_native_window_icon()
         self.W, self.H = self.window.get_size()
         self.clock = pygame.time.Clock()
         self.running = True
@@ -2180,6 +2232,7 @@ class ForgeApp:
                     self.H = max(640, event.h)
                     self.window = pygame.display.set_mode(
                         (self.W, self.H), self.flags)
+                    apply_native_window_icon()
                     self.layout()
                 else:
                     self.handle_event(event)
