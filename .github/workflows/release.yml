@@ -45,6 +45,7 @@ jobs:
         run: >
           pyinstaller --clean --noconfirm --onefile --windowed
           --name BulkFileForge
+          --icon "assets/app_icon.ico"
           --add-data "assets$(python -c 'import os; print(os.pathsep)')assets"
           main.py
 

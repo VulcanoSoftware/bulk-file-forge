@@ -411,7 +411,7 @@ class GlassButton:
 
     def __init__(self, app, label, size=(160, 34), kind="glass",
                  icon=None, icon_disabled=None, on_click=None,
-                 text_size=15, bold=True):
+                 text_size=16, bold=True):
         self.app = app
         self.label = label
         self.size = size
@@ -520,19 +520,19 @@ class TextEntry:
     def draw(self, surf):
         w, h = self.rect.size
         surf.blit(self.face(w, h), self.rect.topleft)
-        text_surf = TextCache.render(self.value, 15, False, PAL["fg"])
+        text_surf = TextCache.render(self.value, 16, False, PAL["fg"])
         max_text_w = w - 16
         shown = self.value
         if text_surf.get_width() > max_text_w:
-            while shown and FontBank.get(15).size(shown)[0] > max_text_w:
+            while shown and FontBank.get(16).size(shown)[0] > max_text_w:
                 shown = shown[1:]
-            text_surf = TextCache.render("..." + shown, 15, False, PAL["fg"])
+            text_surf = TextCache.render("..." + shown, 16, False, PAL["fg"])
         ty = self.rect.y + (h - text_surf.get_height()) // 2
         surf.blit(text_surf, (self.rect.x + 8, ty))
         if self.focused:
             self.blink += self.app.clock.get_time() / 1000.0
             if (self.blink % 1.0) < 0.55:
-                cw = FontBank.get(15).size(self.value[:self.caret])[0]
+                cw = FontBank.get(16).size(self.value[:self.caret])[0]
                 cx = min(self.rect.x + 8 + cw, self.rect.right - 6)
                 pygame.draw.line(
                     surf, hexc(PAL["cyan_dark"]),
@@ -615,7 +615,7 @@ class Dropdown:
     def draw(self, surf):
         w, h = self.rect.size
         surf.blit(self.face(w, h), self.rect.topleft)
-        text_surf = TextCache.render(self.value, 14, False, PAL["fg"])
+        text_surf = TextCache.render(self.value, 15, False, PAL["fg"])
         ty = self.rect.y + (h - text_surf.get_height()) // 2
         surf.blit(text_surf, (self.rect.x + 10, ty))
         surf.blit(aa_arrow_surface(hexc(PAL["fg_soft"])),
@@ -644,7 +644,7 @@ class Dropdown:
                 pygame.draw.rect(surf, with_alpha(hexc(PAL["cyan"]), 70),
                                  item, border_radius=5)
             color = PAL["cyan_dark"] if i == self.index else PAL["fg"]
-            ts = TextCache.render(opt, 14, i == self.index, color)
+            ts = TextCache.render(opt, 15, i == self.index, color)
             surf.blit(ts, (item.x + 8,
                            item.y + (line_h - ts.get_height()) // 2))
 
@@ -689,7 +689,7 @@ class Checkbox:
                       box.topleft)
         else:
             surf.blit(checkbox_face(box.w, box.h, state), box.topleft)
-        ts = TextCache.render(self.label, 15, False, PAL["fg"])
+        ts = TextCache.render(self.label, 16, False, PAL["fg"])
         surf.blit(ts, (box.right + 8, self.rect.y + (26 - ts.get_height()) // 2))
 
     def handle(self, event, pos) -> bool:
@@ -719,7 +719,7 @@ class TogglePill:
         face = button_face(*self.rect.size, kind, state)
         surf.blit(face, self.rect.topleft)
         color = (255, 255, 255) if self.checked else PAL["fg_soft"]
-        ts = TextCache.render(self.label, 14, self.checked, color)
+        ts = TextCache.render(self.label, 15, self.checked, color)
         surf.blit(ts, (self.rect.x + (self.rect.w - ts.get_width()) // 2,
                        self.rect.y + (self.rect.h - ts.get_height()) // 2))
 
@@ -833,8 +833,8 @@ class Modal:
 
     def layout(self, w, h):
         panel_w = 480
-        lines = wrap_text(self.body, 15, panel_w - 60)
-        panel_h = 120 + len(lines) * 21 + 60
+        lines = wrap_text(self.body, 16, panel_w - 60)
+        panel_h = 120 + len(lines) * 22 + 60
         panel = pygame.Rect(0, 0, panel_w, panel_h)
         panel.center = (w // 2, h // 2)
         self.panel = panel
@@ -860,13 +860,13 @@ class Modal:
         surf.blit(face, panel.topleft)
         tx = panel.x + 24
         ty = panel.y + 20
-        ts = TextCache.render(self.title, 18, True, PAL["title_dark"])
+        ts = TextCache.render(self.title, 20, True, PAL["title_dark"])
         surf.blit(ts, (tx, ty))
         ly = panel.y + 56
         for line in self.lines:
-            surf.blit(TextCache.render(line, 15, False, PAL["fg"]),
+            surf.blit(TextCache.render(line, 16, False, PAL["fg"]),
                       (panel.x + 24, ly))
-            ly += 21
+            ly += 22
         for btn in self.buttons:
             btn.draw(surf)
 
@@ -913,17 +913,17 @@ class FolderBrowser:
                                   bottom=(247, 249, 252), edge=PAL["border"],
                                   radius=12, glossy=True, shadow=8)
         surf.blit(face, panel.topleft)
-        ts = TextCache.render("Choose a folder", 18, True, PAL["title_dark"])
+        ts = TextCache.render("Choose a folder", 20, True, PAL["title_dark"])
         surf.blit(ts, (panel.x + 24, panel.y + 18))
         path_rect = pygame.Rect(panel.x + 24, panel.y + 52, panel.w - 48, 30)
         pygame.draw.rect(surf, (255, 255, 255), path_rect, border_radius=4)
         pygame.draw.rect(surf, hexc(PAL["input_border"]), path_rect, 1,
                          border_radius=4)
         shown = self.path
-        while shown and FontBank.get(14).size(shown)[0] > path_rect.w - 16:
+        while shown and FontBank.get(15).size(shown)[0] > path_rect.w - 16:
             shown = shown[6:] if shown.startswith("...") else shown[1:]
         surf.blit(TextCache.render("..." + shown if shown != self.path else
-                                   shown, 14, False, PAL["fg"]),
+                                   shown, 15, False, PAL["fg"]),
                   (path_rect.x + 8, path_rect.y + 7))
         self.btn_up = GlassButton(self.app, "Up", size=(80, 30))
         self.btn_up.rect = pygame.Rect(panel.x + 24, panel.y + 92, 80, 30)
@@ -965,11 +965,11 @@ class FolderBrowser:
                                  border_radius=4)
             icon = icon_surface("btn_folder.png", 18)
             surf.blit(icon, (row.x + 4, row.y + (row_h - 18) // 2))
-            surf.blit(TextCache.render(self.entries[idx], 14, False,
+            surf.blit(TextCache.render(self.entries[idx], 15, False,
                                        PAL["fg"]),
                       (row.x + 28, row.y + (row_h - 16) // 2))
         if self.error:
-            surf.blit(TextCache.render(self.error, 13, False,
+            surf.blit(TextCache.render(self.error, 14, False,
                                        hexc(PAL["danger"])),
                       (list_rect.x + 6, list_rect.y + 6))
         if len(self.entries) > max_rows:
@@ -1173,11 +1173,11 @@ class ForgeApp:
 
         self.btn_start = GlassButton(
             self, "Generate files", size=(220, 42), kind="green",
-            icon=icon_surface("btn_play.png", 22), text_size=17)
+            icon=icon_surface("btn_play.png", 22), text_size=18)
         self.btn_start.on_click = self._start_generation
         self.btn_stop = GlassButton(
             self, "Stop", size=(140, 42), kind="red",
-            icon=icon_surface("btn_stop.png", 22), text_size=17)
+            icon=icon_surface("btn_stop.png", 22), text_size=18)
         self.btn_stop.on_click = self._stop_generation
         self.btn_stop.set_enabled(False)
 
@@ -1201,7 +1201,7 @@ class ForgeApp:
         y = 24
         self.hero_rect = pygame.Rect(0, 0, w, 142)
         self.title_pos = (x0 + 82, 30)
-        self.subtitle_pos = (x0 + 82, 68)
+        self.subtitle_pos = (x0 + 82, 74)
         presets_y = 100
         self.presets_label_pos = (x0 + 24, presets_y + 8)
         pw = min(170, max(140, (w - 194) // 3))
@@ -1367,7 +1367,7 @@ class ForgeApp:
 
         csurf = self._content_surface()
 
-        tt = TextCache.render("Bulk File Forge", 28, True,
+        tt = TextCache.render("Bulk File Forge", 30, True,
                               PAL["title_dark"])
         csurf.blit(tt, self.title_pos)
         csurf.blit(self.hero_bolt,
@@ -1375,9 +1375,9 @@ class ForgeApp:
                     + (tt.get_height() - self.hero_bolt.get_height()) // 2))
         st = TextCache.render(
             "Generate thousands of test files in seconds - pick a folder, "
-            "set a size, press Start.", 15, False, PAL["fg_soft"])
+            "set a size, press Start.", 16, False, PAL["fg_soft"])
         csurf.blit(st, self.subtitle_pos)
-        csurf.blit(TextCache.render("Quick presets:", 15, True, PAL["fg"]),
+        csurf.blit(TextCache.render("Quick presets:", 16, True, PAL["fg"]),
                    self.presets_label_pos)
 
         for btn in self.preset_btns:
@@ -1393,7 +1393,7 @@ class ForgeApp:
             csurf.blit(face, card_rect.topleft)
             csurf.blit(self.section_icons[key],
                        (card_rect.x + 24, card_rect.y + 14))
-            t = TextCache.render(title, 17, True, PAL["title_dark"])
+            t = TextCache.render(title, 18, True, PAL["title_dark"])
             csurf.blit(t, (card_rect.x + 54, card_rect.y + 15))
             pygame.draw.rect(
                 csurf, hexc(PAL["accent_stripe"]),
@@ -1456,49 +1456,49 @@ class ForgeApp:
                 20, hexc(PAL["input_border"]), (255, 255, 255),
                 hexc(PAL["cyan"]) if selected else None)
             surf.blit(face, (rect.centerx - 10, rect.centery - 10))
-            ts = TextCache.render(label, 14, True, PAL["fg"])
+            ts = TextCache.render(label, 15, True, PAL["fg"])
             surf.blit(ts, (rect.right + 8,
                            rect.centery - ts.get_height() // 2))
 
     def _draw_dest_card(self, surf):
         c = self.card_dest
-        surf.blit(TextCache.render("Save location:", 15, True, PAL["fg"]),
+        surf.blit(TextCache.render("Save location:", 16, True, PAL["fg"]),
                   self.lbl_dir_pos)
-        surf.blit(TextCache.render("How many files:", 15, True, PAL["fg"]),
+        surf.blit(TextCache.render("How many files:", 16, True, PAL["fg"]),
                   self.lbl_count_pos)
-        surf.blit(TextCache.render("Size of each file:", 15, True, PAL["fg"]),
+        surf.blit(TextCache.render("Size of each file:", 16, True, PAL["fg"]),
                   self.lbl_size_pos)
-        surf.blit(TextCache.render("Total size:", 15, True, PAL["fg"]),
+        surf.blit(TextCache.render("Total size:", 16, True, PAL["fg"]),
                   self.lbl_total_pos)
-        surf.blit(TextCache.render(self._estimate_text(), 15, True,
+        surf.blit(TextCache.render(self._estimate_text(), 16, True,
                                    hexc(PAL["cyan_dark"])),
                   self.est_size_pos)
 
     def _draw_types_card(self, surf):
         c = self.card_types
-        surf.blit(TextCache.render("Extra types:", 15, True, PAL["fg"]),
+        surf.blit(TextCache.render("Extra types:", 16, True, PAL["fg"]),
                   self.lbl_custom_pos)
-        surf.blit(TextCache.render("e.g. .iso, .tmp, .bak", 13, False,
+        surf.blit(TextCache.render("e.g. .iso, .tmp, .bak", 14, False,
                                    PAL["fg_soft"]),
                   self.custom_hint_pos)
 
     def _draw_content_card(self, surf):
         c = self.card_content
-        surf.blit(TextCache.render("Contents:", 15, True, PAL["fg"]),
+        surf.blit(TextCache.render("Contents:", 16, True, PAL["fg"]),
                   self.lbl_mode_pos)
-        surf.blit(TextCache.render("File name pattern:", 15, True, PAL["fg"]),
+        surf.blit(TextCache.render("File name pattern:", 16, True, PAL["fg"]),
                   self.lbl_naming_pos)
-        surf.blit(TextCache.render("File prefix:", 15, True, PAL["fg"]),
+        surf.blit(TextCache.render("File prefix:", 16, True, PAL["fg"]),
                   self.lbl_prefix_pos)
-        surf.blit(TextCache.render("Parallel workers:", 15, True, PAL["fg"]),
+        surf.blit(TextCache.render("Parallel workers:", 16, True, PAL["fg"]),
                   self.lbl_threads_pos)
-        surf.blit(TextCache.render("Max files per folder:", 13, False,
+        surf.blit(TextCache.render("Max files per folder:", 14, False,
                                    PAL["fg_soft"]),
                   self.lbl_per_folder_pos)
 
     def _draw_exec_card(self, surf):
         c = self.card_exec
-        surf.blit(TextCache.render(self.status_text, 14, False,
+        surf.blit(TextCache.render(self.status_text, 15, False,
                                    PAL["fg_soft"]),
                   self.status_pos)
         kpis = (
@@ -1516,15 +1516,15 @@ class ForgeApp:
             icon = self.kpi_icons[kpi_key]
             if rect.w >= 128:
                 surf.blit(icon, (rect.x + 10, rect.y + 10))
-                surf.blit(TextCache.render(caption, 12, False, PAL["fg_soft"]),
+                surf.blit(TextCache.render(caption, 13, False, PAL["fg_soft"]),
                           (rect.x + 48, rect.y + 14))
                 vy = rect.y + 50
             else:
                 surf.blit(icon, (rect.x + 10, rect.y + 8))
-                surf.blit(TextCache.render(caption, 11, False, PAL["fg_soft"]),
+                surf.blit(TextCache.render(caption, 12, False, PAL["fg_soft"]),
                           (rect.x + 10, rect.y + 42))
                 vy = rect.y + 58
-            vs = TextCache.render(value, 17, True, PAL["title_dark"])
+            vs = TextCache.render(value, 19, True, PAL["title_dark"])
             surf.blit(vs, (rect.x + 12, vy))
             pygame.draw.rect(
                 surf, with_alpha(KPI_ACCENTS[kpi_key], 170),
@@ -2205,6 +2205,11 @@ def main():
                 ctypes.windll.user32.SetProcessDPIAware()
             except Exception:
                 pass
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                "VulcanoSoftware.BulkFileForge")
+        except Exception:
+            pass
     ForgeApp().run()
 
 
