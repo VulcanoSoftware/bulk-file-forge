@@ -391,6 +391,22 @@ class TextCache:
             cls._cache.pop(old, None)
         return surf
 
+    @classmethod
+    def ink(cls, text: str, size: int, bold: bool = False) -> pygame.Rect:
+        """Bounding box of the actual glyph ink inside the rendered
+        surface, so text can be centered on what is really visible."""
+        key = (text, size, bold, "ink")
+        hit = cls._cache.get(key)
+        if hit is not None:
+            return hit
+        rect = cls.render(text, size, bold).get_bounding_rect()
+        cls._cache[key] = rect
+        cls._order.append(key)
+        while len(cls._order) > cls.cap:
+            old = cls._order.popleft()
+            cls._cache.pop(old, None)
+        return rect
+
 
 def draw_text(surf, text, pos, size=14, bold=False, color=(30, 52, 74)):
     surf.blit(TextCache.render(text, size, bold, tuple(color)), pos)
@@ -518,13 +534,14 @@ class GlassButton:
             else None
         text_surf = TextCache.render(self.label, self.text_size, self.bold,
                                      self.text_color())
+        ink = TextCache.ink(self.label, self.text_size, self.bold)
         total_w = text_surf.get_width()
         if icon is not None:
             total_w += icon.get_width() + 8
         x = self.rect.x + (w - total_w) // 2
-        y = self.rect.y + (h - text_surf.get_height()) // 2 + shadow_off
+        y = self.rect.centery - ink.h // 2 - ink.y + shadow_off
         if icon is not None:
-            iy = self.rect.y + (h - icon.get_height()) // 2 + shadow_off
+            iy = self.rect.centery - icon.get_height() // 2 + shadow_off
             surf.blit(icon, (x, iy))
             x += icon.get_width() + 8
         surf.blit(text_surf, (x, y))
@@ -577,7 +594,8 @@ class TextEntry:
             while shown and FontBank.get(17).size(shown)[0] > max_text_w:
                 shown = shown[1:]
             text_surf = TextCache.render("..." + shown, 17, False, PAL["fg"])
-        ty = self.rect.y + (h - text_surf.get_height()) // 2
+        eink = TextCache.ink(shown, 17, False)
+        ty = self.rect.centery - eink.h // 2 - eink.y
         surf.blit(text_surf, (self.rect.x + 8, ty))
         if self.focused:
             self.blink += self.app.clock.get_time() / 1000.0
@@ -666,7 +684,8 @@ class Dropdown:
         w, h = self.rect.size
         surf.blit(self.face(w, h), self.rect.topleft)
         text_surf = TextCache.render(self.value, 16, False, PAL["fg"])
-        ty = self.rect.y + (h - text_surf.get_height()) // 2
+        dink = TextCache.ink(self.value, 16, False)
+        ty = self.rect.centery - dink.h // 2 - dink.y
         surf.blit(text_surf, (self.rect.x + 10, ty))
         surf.blit(aa_arrow_surface(hexc(PAL["fg_soft"])),
                   (self.rect.right - 23, self.rect.centery - 4))
@@ -695,8 +714,9 @@ class Dropdown:
                                  item, border_radius=5)
             color = PAL["cyan_dark"] if i == self.index else PAL["fg"]
             ts = TextCache.render(opt, 16, i == self.index, color)
+            oink = TextCache.ink(opt, 16, i == self.index)
             surf.blit(ts, (item.x + 8,
-                           item.y + (line_h - ts.get_height()) // 2))
+                           item.centery - oink.h // 2 - oink.y))
 
     def list_rect(self) -> pygame.Rect:
         list_h = min(len(self.options), 6) * 30 + 8
@@ -740,7 +760,8 @@ class Checkbox:
         else:
             surf.blit(checkbox_face(box.w, box.h, state), box.topleft)
         ts = TextCache.render(self.label, 17, False, PAL["fg"])
-        surf.blit(ts, (box.right + 8, self.rect.y + (26 - ts.get_height()) // 2))
+        cink = TextCache.ink(self.label, 17, False)
+        surf.blit(ts, (box.right + 8, box.centery - cink.h // 2 - cink.y))
 
     def handle(self, event, pos) -> bool:
         if event.type == pygame.MOUSEMOTION:
@@ -770,8 +791,9 @@ class TogglePill:
         surf.blit(face, self.rect.topleft)
         color = (255, 255, 255) if self.checked else PAL["fg_soft"]
         ts = TextCache.render(self.label, 16, self.checked, color)
+        pink_ink = TextCache.ink(self.label, 16, self.checked)
         surf.blit(ts, (self.rect.x + (self.rect.w - ts.get_width()) // 2,
-                       self.rect.y + (self.rect.h - ts.get_height()) // 2))
+                       self.rect.centery - pink_ink.h // 2 - pink_ink.y))
 
     def handle(self, event, pos) -> bool:
         if event.type == pygame.MOUSEMOTION:
@@ -1255,12 +1277,14 @@ class ForgeApp:
         self.title_pos = (x0 + 82, 28)
         self.subtitle_pos = (x0 + 82, 78)
         presets_y = 104
-        self.presets_label_pos = (x0 + 24, presets_y + 8)
+        plink = TextCache.ink("Quick presets:", 17, True)
+        self.presets_label_pos = (x0 + 24, presets_y + 16 - plink.h // 2
+                                  - plink.y)
         pw = min(170, max(140, (w - 214) // 3))
         px = x0 + 150
         for btn in self.preset_btns:
             btn.rect = pygame.Rect(px, presets_y, pw, btn.size[1])
-            px += pw + 16
+            px += pw + 20
 
         y = 142 + 34
 
@@ -1284,34 +1308,34 @@ class ForgeApp:
         c = self.card_dest
         roomy = c.w >= 604
         self.lbl_dir_pos = (c.x + 28, c.y + 72)
-        self.btn_open.rect = pygame.Rect(c.right - 108, c.y + 96, 80, 30)
-        self.btn_browse.rect = pygame.Rect(c.right - 232, c.y + 96, 110, 30)
-        self.entry_dir.rect = pygame.Rect(c.x + 28, c.y + 96,
-                                          self.btn_browse.rect.x - c.x - 38, 30)
+        self.btn_open.rect = pygame.Rect(c.right - 108, c.y + 104, 80, 30)
+        self.btn_browse.rect = pygame.Rect(c.right - 232, c.y + 104, 110, 30)
+        self.entry_dir.rect = pygame.Rect(c.x + 28, c.y + 104,
+                                          self.btn_browse.rect.x - c.x - 44, 30)
         if roomy:
             self.lbl_count_pos = (c.x + 28, c.y + 154)
-            self.entry_count.rect = pygame.Rect(c.x + 28, c.y + 178, 120, 30)
+            self.entry_count.rect = pygame.Rect(c.x + 28, c.y + 186, 120, 30)
             self.lbl_size_pos = (c.x + 200, c.y + 154)
-            self.radio_fixed_pos.topleft = (c.x + 200, c.y + 184)
-            self.radio_random_pos.topleft = (c.x + 340, c.y + 184)
-            self.entry_fixed.rect = pygame.Rect(c.x + 200, c.y + 206, 100, 30)
-            self.drop_unit.rect = pygame.Rect(c.x + 310, c.y + 206, 90, 30)
-            self.entry_min.rect = pygame.Rect(c.x + 406, c.y + 206, 90, 30)
-            self.entry_max.rect = pygame.Rect(c.x + 502, c.y + 206, 90, 30)
-            self.lbl_total_pos = (c.x + 28, c.y + 266)
-            self.est_size_pos = (c.x + 148, c.y + 266)
+            self.radio_fixed_pos.topleft = (c.x + 200, c.y + 190)
+            self.radio_random_pos.topleft = (c.x + 340, c.y + 190)
+            self.entry_fixed.rect = pygame.Rect(c.x + 200, c.y + 214, 100, 30)
+            self.drop_unit.rect = pygame.Rect(c.x + 310, c.y + 214, 90, 30)
+            self.entry_min.rect = pygame.Rect(c.x + 406, c.y + 214, 90, 30)
+            self.entry_max.rect = pygame.Rect(c.x + 502, c.y + 214, 90, 30)
+            self.lbl_total_pos = (c.x + 28, c.y + 274)
+            self.est_size_pos = (c.x + 148, c.y + 274)
         else:
             self.lbl_count_pos = (c.x + 28, c.y + 146)
-            self.entry_count.rect = pygame.Rect(c.x + 28, c.y + 170, 120, 30)
-            self.radio_fixed_pos.topleft = (c.x + 180, c.y + 178)
-            self.radio_random_pos.topleft = (c.x + 310, c.y + 178)
-            self.lbl_size_pos = (c.x + 28, c.y + 212)
-            self.entry_fixed.rect = pygame.Rect(c.x + 28, c.y + 236, 100, 30)
-            self.drop_unit.rect = pygame.Rect(c.x + 134, c.y + 236, 90, 30)
-            self.entry_min.rect = pygame.Rect(c.x + 230, c.y + 236, 90, 30)
-            self.entry_max.rect = pygame.Rect(c.x + 326, c.y + 236, 90, 30)
-            self.lbl_total_pos = (c.x + 28, c.y + 278)
-            self.est_size_pos = (c.x + 148, c.y + 278)
+            self.entry_count.rect = pygame.Rect(c.x + 28, c.y + 178, 120, 30)
+            self.radio_fixed_pos.topleft = (c.x + 180, c.y + 186)
+            self.radio_random_pos.topleft = (c.x + 310, c.y + 186)
+            self.lbl_size_pos = (c.x + 28, c.y + 220)
+            self.entry_fixed.rect = pygame.Rect(c.x + 28, c.y + 244, 100, 30)
+            self.drop_unit.rect = pygame.Rect(c.x + 134, c.y + 244, 90, 30)
+            self.entry_min.rect = pygame.Rect(c.x + 230, c.y + 244, 90, 30)
+            self.entry_max.rect = pygame.Rect(c.x + 326, c.y + 244, 90, 30)
+            self.lbl_total_pos = (c.x + 28, c.y + 286)
+            self.est_size_pos = (c.x + 148, c.y + 286)
 
         c = self.card_types
         pill_x = c.x + 28
@@ -1329,18 +1353,18 @@ class ForgeApp:
 
         c = self.card_content
         self.lbl_mode_pos = (c.x + 28, c.y + 72)
-        self.drop_mode.rect = pygame.Rect(c.x + 28, c.y + 96,
+        self.drop_mode.rect = pygame.Rect(c.x + 28, c.y + 104,
                                           min(430, c.w - 56), 30)
         self.lbl_naming_pos = (c.x + 28, c.y + 152)
-        self.drop_naming.rect = pygame.Rect(c.x + 28, c.y + 176,
+        self.drop_naming.rect = pygame.Rect(c.x + 28, c.y + 184,
                                             min(430, c.w - 56), 30)
         self.lbl_prefix_pos = (c.x + 28, c.y + 232)
-        self.entry_prefix.rect = pygame.Rect(c.x + 28, c.y + 256, 160, 30)
+        self.entry_prefix.rect = pygame.Rect(c.x + 28, c.y + 264, 160, 30)
         self.lbl_threads_pos = (c.x + 230, c.y + 232)
-        self.entry_threads.rect = pygame.Rect(c.x + 230, c.y + 256, 90, 30)
-        self.lbl_per_folder_pos = (c.x + 344, c.y + 234)
-        self.entry_per_folder.rect = pygame.Rect(c.x + 344, c.y + 256, 90, 30)
-        self.chk_subfolder.rect = pygame.Rect(c.x + 28, c.y + 330, 240, 26)
+        self.entry_threads.rect = pygame.Rect(c.x + 230, c.y + 264, 90, 30)
+        self.lbl_per_folder_pos = (c.x + 344, c.y + 242)
+        self.entry_per_folder.rect = pygame.Rect(c.x + 344, c.y + 264, 90, 30)
+        self.chk_subfolder.rect = pygame.Rect(c.x + 28, c.y + 338, 240, 26)
 
         c = self.card_exec
         self.btn_start.rect = pygame.Rect(c.x + 28, c.y + 60, 220, 42)
@@ -1422,9 +1446,10 @@ class ForgeApp:
         tt = TextCache.render("Bulk File Forge", 33, True,
                               PAL["title_dark"])
         csurf.blit(tt, self.title_pos)
+        tink = TextCache.ink("Bulk File Forge", 33, True)
         csurf.blit(self.hero_bolt,
-                   (self.x0 + 24, self.title_pos[1]
-                    + (tt.get_height() - self.hero_bolt.get_height()) // 2))
+                   (self.x0 + 24, self.title_pos[1] + tink.y
+                    + (tink.h - self.hero_bolt.get_height()) // 2))
         st = TextCache.render(
             "Generate thousands of test files in seconds - pick a folder, "
             "set a size, press Start.", 17, False, PAL["fg_soft"])
@@ -1446,7 +1471,9 @@ class ForgeApp:
             csurf.blit(self.section_icons[key],
                        (card_rect.x + 24, card_rect.y + 14))
             t = TextCache.render(title, 19, True, PAL["title_dark"])
-            csurf.blit(t, (card_rect.x + 54, card_rect.y + 15))
+            sink = TextCache.ink(title, 19, True)
+            csurf.blit(t, (card_rect.x + 54,
+                           card_rect.y + 25 - sink.h // 2 - sink.y))
             pygame.draw.rect(
                 csurf, hexc(PAL["accent_stripe"]),
                 (card_rect.x + 24, card_rect.y + 44, 44, 4),
@@ -1509,8 +1536,9 @@ class ForgeApp:
                 hexc(PAL["cyan"]) if selected else None)
             surf.blit(face, (rect.centerx - 10, rect.centery - 10))
             ts = TextCache.render(label, 16, True, PAL["fg"])
+            rink = TextCache.ink(label, 16, True)
             surf.blit(ts, (rect.right + 8,
-                           rect.centery - ts.get_height() // 2))
+                           rect.centery - rink.h // 2 - rink.y))
 
     def _draw_dest_card(self, surf):
         c = self.card_dest
@@ -1567,8 +1595,10 @@ class ForgeApp:
             surf.blit(tile, rect.topleft)
             if rect.w >= 128:
                 surf.blit(self.kpi_icons[kpi_key], (rect.x + 10, rect.y + 10))
+                cap_ink = TextCache.ink(caption, 14, False)
                 surf.blit(TextCache.render(caption, 14, False, PAL["fg_soft"]),
-                          (rect.x + 48, rect.y + 15))
+                          (rect.x + 48, rect.y + 25 - cap_ink.h // 2
+                           - cap_ink.y))
                 vy = rect.y + 50
             else:
                 surf.blit(TextCache.render(caption, 14, False, PAL["fg_soft"]),
