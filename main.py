@@ -1360,11 +1360,20 @@ class ForgeApp:
                                             min(430, c.w - 56), 30)
         self.lbl_prefix_pos = (c.x + 28, c.y + 232)
         self.entry_prefix.rect = pygame.Rect(c.x + 28, c.y + 264, 160, 30)
-        self.lbl_threads_pos = (c.x + 230, c.y + 232)
-        self.entry_threads.rect = pygame.Rect(c.x + 230, c.y + 264, 90, 30)
-        self.lbl_per_folder_pos = (c.x + 344, c.y + 242)
-        self.entry_per_folder.rect = pygame.Rect(c.x + 344, c.y + 264, 90, 30)
-        self.chk_subfolder.rect = pygame.Rect(c.x + 28, c.y + 338, 240, 26)
+        self.lbl_threads_pos = (c.x + 204, c.y + 232)
+        self.entry_threads.rect = pygame.Rect(c.x + 204, c.y + 264, 90, 30)
+        if c.w >= 540:
+            self.lbl_per_folder_pos = (c.x + 352, c.y + 242)
+            self.entry_per_folder.rect = pygame.Rect(c.x + 352, c.y + 264,
+                                                     90, 30)
+            self.chk_subfolder.rect = pygame.Rect(c.x + 28, c.y + 338,
+                                                  240, 26)
+        else:
+            self.lbl_per_folder_pos = (c.x + 28, c.y + 312)
+            self.entry_per_folder.rect = pygame.Rect(c.x + 28, c.y + 334,
+                                                     90, 30)
+            self.chk_subfolder.rect = pygame.Rect(c.x + 140, c.y + 336,
+                                                  240, 26)
 
         c = self.card_exec
         self.btn_start.rect = pygame.Rect(c.x + 28, c.y + 60, 220, 42)
