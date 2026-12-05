@@ -1017,11 +1017,12 @@ class Dropdown:
 
     @property
     def value(self) -> str:
-        return self.options[self.index]
+        idx = max(0, min(int(self.index), len(self.options) - 1))
+        return self.options[idx]
 
     def set(self, value: str):
         if value in self.options and value != self.value:
-            self.index = self.options.index(value)
+            self.index = int(self.options.index(value))
             if self.on_change:
                 self.on_change(value)
 
@@ -1067,6 +1068,20 @@ class Dropdown:
         surf.blit(text_surf, (self.rect.x + 10, ty))
         surf.blit(dropdown_arrow_surface((0, 0, 0)),
                   (self.rect.right - 12, self.rect.centery - 2))
+        if self.open:
+            # 7.css select:focus: inset 0 0 0 2px #98d1ef plus a 1px
+            # dotted #000 outline at -4px offset.
+            ring = pygame.Surface((w, h), pygame.SRCALPHA)
+            pygame.draw.rect(ring, (152, 209, 239, 255),
+                             (2, 2, w - 4, h - 4), 2, border_radius=3)
+            d = pygame.Rect(4, 4, w - 8, h - 8)
+            for x in range(d.x, d.right - 1, 2):
+                ring.set_at((x, d.y), (0, 0, 0, 255))
+                ring.set_at((x, d.bottom - 1), (0, 0, 0, 255))
+            for y in range(d.y + 1, d.bottom - 1, 2):
+                ring.set_at((d.x, y), (0, 0, 0, 255))
+                ring.set_at((d.right - 1, y), (0, 0, 0, 255))
+            surf.blit(ring, self.rect.topleft)
 
     def draw_list(self, surf):
         target = 1.0 if self.open else 0.0
@@ -1124,7 +1139,10 @@ class Dropdown:
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             if self.open:
                 if self.list_rect().collidepoint(pos):
-                    idx = (pos[1] - (self.list_rect().y + 1)) // 30
+                    # pos[1] carries the float scroll offset, so floor
+                    # division yields a float -> must coerce to int or
+                    # options[float] raises TypeError (real crash).
+                    idx = int((pos[1] - (self.list_rect().y + 1)) // 30)
                     if 0 <= idx < len(self.options):
                         old = self.value
                         self.index = idx
@@ -1438,6 +1456,15 @@ class FolderBrowser:
         self.selected = None
         self.result = None
         self.finished = False
+        # Buttons must exist before the first handle() call: events can
+        # arrive between opening the browser and its first draw.
+        self.btn_up = GlassButton(self.app, "Up", size=(80, 30))
+        self.btn_up.on_click = self.up
+        self.btn_use = GlassButton(self.app, "Use this folder",
+                                   size=(160, 32), kind="green")
+        self.btn_use.on_click = lambda: self._finish(self.path)
+        self.btn_cancel = GlassButton(self.app, "Cancel", size=(110, 32))
+        self.btn_cancel.on_click = lambda: self._finish(None)
         self.rescan()
 
     def rescan(self):
@@ -1491,18 +1518,11 @@ class FolderBrowser:
         surf.blit(TextCache.render("..." + shown if shown != self.path else
                                    shown, 16, False, PAL["fg"]),
                   (path_rect.x + 8, path_rect.y + 7))
-        self.btn_up = GlassButton(self.app, "Up", size=(80, 30))
         self.btn_up.rect = pygame.Rect(panel.x + 24, panel.y + 92, 80, 30)
-        self.btn_up.on_click = self.up
-        self.btn_use = GlassButton(self.app, "Use this folder", size=(160, 32),
-                                   kind="green")
         self.btn_use.rect = pygame.Rect(panel.right - 200, panel.bottom - 46,
                                         160, 32)
-        self.btn_use.on_click = lambda: self._finish(self.path)
-        self.btn_cancel = GlassButton(self.app, "Cancel", size=(110, 32))
         self.btn_cancel.rect = pygame.Rect(panel.right - 320,
                                            panel.bottom - 46, 110, 32)
-        self.btn_cancel.on_click = lambda: self._finish(None)
         list_rect = pygame.Rect(panel.x + 24, panel.y + 130, panel.w - 48,
                                 panel.h - 190)
         self.list_rect = list_rect
@@ -2318,6 +2338,10 @@ class ForgeApp:
                         self.output_dir = chosen
                         self.entry_dir.value = chosen
                     self.browser = None
+            elif event.type == pygame.KEYDOWN and \
+                    event.key == pygame.K_ESCAPE:
+                self.browser.result = None
+                self.browser.finished = True
             return
 
         if self._scroll_drag:
