@@ -78,7 +78,6 @@ PAL = {
     "band_top": (250, 253, 255),
     "band_bottom": (198, 226, 246),
     "title_dark": (16, 38, 64),
-    "accent_stripe": (34, 116, 205),
     "progress_track": (226, 238, 248),
     "progress_fill_a": (70, 180, 90),
     "progress_fill_b": (24, 130, 60),
@@ -1050,7 +1049,7 @@ class Dropdown:
         ty = self.rect.centery - dink.h // 2 - dink.y
         surf.blit(text_surf, (self.rect.x + 10, ty))
         surf.blit(dropdown_arrow_surface((0, 0, 0)),
-                  (self.rect.right - 17, self.rect.centery - 2))
+                  (self.rect.right - 12, self.rect.centery - 2))
 
     def draw_list(self, surf):
         target = 1.0 if self.open else 0.0
@@ -1064,26 +1063,31 @@ class Dropdown:
         list_h = min(len(self.options), 6) * line_h + 8
         list_rect = pygame.Rect(
             self.rect.x, self.rect.bottom + 2, self.width, list_h)
-        shadow = pygame.Surface((self.width + 14, list_h + 14),
+        # 7.css listbox: square white panel, 1px #c0c1cd border and a
+        # subtle 4px offset drop shadow (4px 4px 3px -2px #999).
+        shadow = pygame.Surface((self.width + 8, list_h + 8),
                                 pygame.SRCALPHA)
-        pygame.draw.rect(shadow, (16, 44, 80, 70),
-                         (7, 5, self.width, list_h + 4), border_radius=10)
-        surf.blit(shadow, (list_rect.x - 7, list_rect.y - 5))
+        pygame.draw.rect(shadow, (153, 153, 153, 110),
+                         (4, 4, self.width, list_h))
+        surf.blit(shadow, (list_rect.x, list_rect.y))
         panel = pygame.Surface((self.width, list_h), pygame.SRCALPHA)
-        pygame.draw.rect(panel, (255, 255, 255, 250),
-                         (0, 0, self.width, list_h), border_radius=6)
-        pygame.draw.rect(panel, (*hexc(PAL["border"]), 255),
-                         (0, 0, self.width, list_h), 1, border_radius=6)
+        pygame.draw.rect(panel, (255, 255, 255, 255),
+                         (0, 0, self.width, list_h))
+        pygame.draw.rect(panel, (192, 193, 205, 255),
+                         (0, 0, self.width, list_h), 1)
         mouse = pygame.mouse.get_pos()
         mouse = (mouse[0], mouse[1] + self.app.scroll)
         for i, opt in enumerate(self.options[:6]):
-            item = pygame.Rect(4, 4 + i * line_h, self.width - 8, line_h)
-            if item.move(list_rect.topleft).collidepoint(mouse):
-                pygame.draw.rect(panel, with_alpha(hexc(PAL["cyan"]), 70),
-                                 item, border_radius=5)
-            color = PAL["cyan_dark"] if i == self.index else PAL["fg"]
-            ts = TextCache.render(opt, 16, i == self.index, color)
-            oink = TextCache.ink(opt, 16, i == self.index)
+            item = pygame.Rect(1, 1 + i * line_h, self.width - 2, line_h)
+            # 7.css: hovered and selected options get a full-width
+            # #2a90ff bar with white text.
+            hit = item.move(list_rect.topleft).collidepoint(mouse)
+            if hit or i == self.index:
+                pygame.draw.rect(panel, (42, 144, 255, 255), item)
+            color = (255, 255, 255) if (hit or i == self.index) \
+                else (34, 34, 34)
+            ts = TextCache.render(opt, 16, False, color)
+            oink = TextCache.ink(opt, 16, False)
             panel.blit(ts, (item.x + 8,
                             item.centery - oink.h // 2 - oink.y))
         if t < 0.98:
@@ -1575,14 +1579,6 @@ class FolderBrowser:
 # Application                                                                  #
 # --------------------------------------------------------------------------- #
 
-KPI_ACCENTS = {
-    "files": (58, 167, 87),
-    "data": (30, 143, 213),
-    "speed": (232, 148, 44),
-    "time": (148, 96, 210),
-}
-
-
 class ForgeApp:
     CONTENT_W = 1240
     PAD = 20
@@ -1837,7 +1833,7 @@ class ForgeApp:
         self.lbl_threads_pos = (c.x + 204, c.y + 232)
         self.entry_threads.rect = pygame.Rect(c.x + 204, c.y + 264, 90, 30)
         if c.w >= 540:
-            self.lbl_per_folder_pos = (c.x + 352, c.y + 242)
+            self.lbl_per_folder_pos = (c.x + 352, c.y + 232)
             self.entry_per_folder.rect = pygame.Rect(c.x + 352, c.y + 264,
                                                      90, 30)
             self.chk_subfolder.rect = pygame.Rect(c.x + 28, c.y + 338,
@@ -2044,11 +2040,6 @@ class ForgeApp:
             sink = TextCache.ink(title, 19, True)
             csurf.blit(t, (card_rect.x + 54,
                            card_rect.y + 25 - sink.h // 2 - sink.y))
-            pygame.draw.rect(
-                csurf, hexc(PAL["accent_stripe"]),
-                (card_rect.x + 24, card_rect.y + 44, 44, 4),
-                border_radius=2,
-            )
 
         self._draw_dest_card(csurf)
         self._draw_types_card(csurf)
@@ -2199,8 +2190,8 @@ class ForgeApp:
                   self.lbl_prefix_pos)
         surf.blit(TextCache.render("Parallel workers:", 17, True, PAL["fg"]),
                   self.lbl_threads_pos)
-        surf.blit(TextCache.render("Max files per folder:", 15, False,
-                                   PAL["fg_soft"]),
+        surf.blit(TextCache.render("Max files per folder:", 17, True,
+                                   PAL["fg"]),
                   self.lbl_per_folder_pos)
 
     def _draw_exec_card(self, surf):
@@ -2234,11 +2225,6 @@ class ForgeApp:
                 vy = rect.y + 42
             vs = TextCache.render(value, 20, True, PAL["title_dark"])
             surf.blit(vs, (rect.x + 12, vy))
-            pygame.draw.rect(
-                surf, with_alpha(KPI_ACCENTS[kpi_key], 170),
-                (rect.x + 12, rect.bottom - 9, rect.w - 24, 3),
-                border_radius=2,
-            )
 
     # ------------------------------------------------------------------ #
     # Events                                                              #
