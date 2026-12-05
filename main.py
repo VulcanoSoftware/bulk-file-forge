@@ -150,14 +150,15 @@ def glass_face_surface(
     radius: int = 10,
     glossy: bool = True,
     shadow: int = 0,
+    alpha: int = 255,
 ) -> pygame.Surface:
     """Aero glass face: vertical gradient clipped to a rounded rect,
     a glossy white highlight in the top half and a 1px edge.
-    The signature is kept for compatibility; shadow is ignored."""
+    alpha < 255 makes the face translucent (real glass)."""
     top = tuple(top)
     bottom = tuple(bottom)
     edge = tuple(edge)
-    key = ("aero", w, h, top, bottom, edge, radius, glossy)
+    key = ("aero", w, h, top, bottom, edge, radius, glossy, alpha)
     hit = _FACE_CACHE.get(key)
     if hit is not None:
         return hit
@@ -177,7 +178,7 @@ def glass_face_surface(
         i_left, i_right = row_insets(y, h, w, rad)
         span = w - i_left - i_right
         if span > 0:
-            surf.fill((*c, 255), (i_left, y, span, 1))
+            surf.fill((*c, alpha), (i_left, y, span, 1))
     if rad:
         pygame.draw.rect(surf, (*edge, 255), (0, 0, w, h), 1,
                          border_radius=rad)
@@ -195,6 +196,7 @@ def card_face_surface(w: int, h: int, radius: int = 12) -> pygame.Surface:
         radius=radius,
         glossy=True,
         shadow=0,
+        alpha=236,
     )
 
 
@@ -280,6 +282,17 @@ def aa_arrow_surface(color):
     return _cache_face(key, surf)
 
 
+def scroll_arrow_surface(up: bool, color):
+    key = ("sbarrow", up, tuple(color))
+    hit = _FACE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    base = aa_arrow_surface(color)
+    if up:
+        base = pygame.transform.flip(base, False, True)
+    return _cache_face(key, base)
+
+
 def checkbox_face(w: int, h: int, state: str):
     key = ("chkbox", w, h, state)
     hit = _FACE_CACHE.get(key)
@@ -298,6 +311,23 @@ def checkbox_face(w: int, h: int, state: str):
             w, h, top=(255, 255, 255), bottom=(245, 251, 255),
             edge=(172, 192, 212), radius=5, glossy=True)
     return _cache_face(key, face)
+
+
+def scrollbar_track_surface(w: int, h: int) -> pygame.Surface:
+    """Windows 7 scrollbar track: light vertical gradient with a thin
+    border line on the left and right side."""
+    key = ("sbtrack", w, h)
+    hit = _FACE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    surf = pygame.Surface((max(1, w), max(1, h)), pygame.SRCALPHA)
+    for y in range(h):
+        c = mix((250, 251, 253), (238, 241, 246), y / max(1, h - 1))
+        surf.fill((*c, 255), (0, y, w, 1))
+    pygame.draw.line(surf, (*hexc(PAL["border"]), 255), (0, 0), (0, h - 1))
+    pygame.draw.line(surf, (*hexc(PAL["border"]), 255),
+                     (w - 1, 0), (w - 1, h - 1))
+    return _cache_face(key, surf)
 
 
 def _asset_path(name: str) -> str:
@@ -572,7 +602,18 @@ class GlassButton:
             state = "hover"
         else:
             state = "normal"
-        face = self.face(w, h, state)
+        target = 1.0 if state == "hover" else 0.0
+        self.anim_t = getattr(self, "anim_t", 0.0) + \
+            (target - getattr(self, "anim_t", 0.0)) * \
+            min(1.0, self.app.dt * 14.0)
+        if state == "hover" and self.anim_t < 0.98:
+            base = self.face(w, h, "normal")
+            hf = self.face(w, h, "hover").copy()
+            hf.set_alpha(int(255 * max(0.0, self.anim_t)))
+            base.blit(hf, (0, 0))
+            face = base
+        else:
+            face = self.face(w, h, state)
         shadow_off = 1 if state == "pressed" else 0
         surf.blit(face, (self.rect.x, self.rect.y + shadow_off))
         icon = self.icon if (self.icon is not None and self.enabled) \
@@ -711,6 +752,7 @@ class Dropdown:
         self.on_change = on_change
         self.rect = pygame.Rect(0, 0, width, self.height)
         self.open = False
+        self.open_t = 0.0
 
     @property
     def value(self) -> str:
@@ -736,32 +778,37 @@ class Dropdown:
                   (self.rect.right - 23, self.rect.centery - 4))
 
     def draw_list(self, surf):
-        if not self.open:
+        target = 1.0 if self.open else 0.0
+        self.open_t = getattr(self, "open_t", 0.0) + \
+            (target - getattr(self, "open_t", 0.0)) * \
+            min(1.0, self.app.dt * 14.0)
+        t = getattr(self, "open_t", 0.0)
+        if t <= 0.02:
             return
         line_h = 30
         list_h = min(len(self.options), 6) * line_h + 8
         list_rect = pygame.Rect(
             self.rect.x, self.rect.bottom + 2, self.width, list_h)
         panel = pygame.Surface((self.width, list_h), pygame.SRCALPHA)
-        pygame.draw.rect(panel, (255, 255, 255, 255),
+        pygame.draw.rect(panel, (255, 255, 255, 250),
                          (0, 0, self.width, list_h), border_radius=6)
         pygame.draw.rect(panel, (*hexc(PAL["border"]), 255),
                          (0, 0, self.width, list_h), 1, border_radius=6)
-        surf.blit(panel, list_rect.topleft)
         mouse = pygame.mouse.get_pos()
         mouse = (mouse[0], mouse[1] + self.app.scroll)
         for i, opt in enumerate(self.options[:6]):
-            item = pygame.Rect(list_rect.x + 4,
-                               list_rect.y + 4 + i * line_h,
-                               self.width - 8, line_h)
-            if item.collidepoint(mouse):
-                pygame.draw.rect(surf, with_alpha(hexc(PAL["cyan"]), 70),
+            item = pygame.Rect(4, 4 + i * line_h, self.width - 8, line_h)
+            if item.move(list_rect.topleft).collidepoint(mouse):
+                pygame.draw.rect(panel, with_alpha(hexc(PAL["cyan"]), 70),
                                  item, border_radius=5)
             color = PAL["cyan_dark"] if i == self.index else PAL["fg"]
             ts = TextCache.render(opt, 16, i == self.index, color)
             oink = TextCache.ink(opt, 16, i == self.index)
-            surf.blit(ts, (item.x + 8,
-                           item.centery - oink.h // 2 - oink.y))
+            panel.blit(ts, (item.x + 8,
+                            item.centery - oink.h // 2 - oink.y))
+        if t < 0.98:
+            panel.set_alpha(int(255 * t))
+        surf.blit(panel, (list_rect.x, list_rect.y + int((1.0 - t) * -8)))
 
     def list_rect(self) -> pygame.Rect:
         list_h = min(len(self.options), 6) * 30 + 8
@@ -798,12 +845,22 @@ class Checkbox:
     def draw(self, surf):
         box = pygame.Rect(self.rect.x, self.rect.y, 20, 20)
         state = "hover" if self.hover else "normal"
-        if self.checked:
-            surf.blit(checkbox_face(box.w, box.h, "checked"), box.topleft)
-            surf.blit(aa_check_surface(box.w, box.h, (255, 255, 255)),
-                      box.topleft)
-        else:
-            surf.blit(checkbox_face(box.w, box.h, state), box.topleft)
+        target = 1.0 if self.checked else 0.0
+        self.check_t = getattr(self, "check_t", target) + \
+            (target - getattr(self, "check_t", target)) * \
+            min(1.0, self.app.dt * 12.0)
+        ct = getattr(self, "check_t", target)
+        surf.blit(checkbox_face(box.w, box.h, state), box.topleft)
+        if ct > 0.02:
+            mark = checkbox_face(box.w, box.h, "checked")
+            chk = aa_check_surface(box.w, box.h, (255, 255, 255))
+            if ct < 0.98:
+                mark = mark.copy()
+                mark.set_alpha(int(255 * ct))
+                chk = chk.copy()
+                chk.set_alpha(int(255 * ct))
+            surf.blit(mark, box.topleft)
+            surf.blit(chk, box.topleft)
         ts = TextCache.render(self.label, 17, False, PAL["fg"])
         cink = TextCache.ink(self.label, 17, False)
         surf.blit(ts, (box.right + 8, box.centery - cink.h // 2 - cink.y))
@@ -831,8 +888,20 @@ class TogglePill:
     def draw(self, surf):
         state = "pressed" if self.checked else (
             "hover" if self.hover else "normal")
-        kind = "green" if self.checked else "glass"
-        face = button_face(*self.rect.size, kind, state)
+        target = 1.0 if self.checked else 0.0
+        self.anim_t = getattr(self, "anim_t", target) + \
+            (target - getattr(self, "anim_t", target)) * \
+            min(1.0, self.app.dt * 12.0)
+        t = getattr(self, "anim_t", target)
+        if t >= 0.98:
+            face = button_face(*self.rect.size, "green", "pressed")
+        elif t > 0.02:
+            face = button_face(*self.rect.size, "glass", state).copy()
+            gf = button_face(*self.rect.size, "green", "pressed").copy()
+            gf.set_alpha(int(255 * t))
+            face.blit(gf, (0, 0))
+        else:
+            face = button_face(*self.rect.size, "glass", state)
         surf.blit(face, self.rect.topleft)
         color = (255, 255, 255) if self.checked else PAL["fg_soft"]
         ts = TextCache.render(self.label, 16, self.checked, color)
@@ -973,8 +1042,16 @@ class Modal:
     def draw(self, surf):
         w, h = surf.get_size()
         self.layout(w, h)
+        self.appear_t = min(1.0, getattr(self, "appear_t", 0.0)
+                            + self.app.dt * 4.5)
+        t = self.appear_t
+        dy = int((1.0 - t) * 26)
+        if dy:
+            self.panel.y += dy
+            for btn in self.buttons:
+                btn.rect.y += dy
         dim = pygame.Surface((w, h), pygame.SRCALPHA)
-        dim.fill((24, 44, 66, 90))
+        dim.fill((24, 44, 66, int(90 * t)))
         surf.blit(dim, (0, 0))
         panel = self.panel
         shadow = pygame.Surface((panel.w + 24, panel.h + 24), pygame.SRCALPHA)
@@ -983,7 +1060,8 @@ class Modal:
         surf.blit(shadow, (panel.x - 12, panel.y - 10))
         face = glass_face_surface(panel.w, panel.h, top=(255, 255, 255),
                                   bottom=(224, 239, 250), edge=PAL["border"],
-                                  radius=12, glossy=True, shadow=8)
+                                  radius=12, glossy=True, shadow=8,
+                                  alpha=246)
         surf.blit(face, panel.topleft)
         tx = panel.x + 24
         ty = panel.y + 20
@@ -1030,11 +1108,15 @@ class FolderBrowser:
 
     def draw(self, surf):
         w, h = surf.get_size()
+        self.appear_t = min(1.0, getattr(self, "appear_t", 0.0)
+                            + self.app.dt * 4.5)
+        t = self.appear_t
         dim = pygame.Surface((w, h), pygame.SRCALPHA)
-        dim.fill((24, 44, 66, 90))
+        dim.fill((24, 44, 66, int(90 * t)))
         surf.blit(dim, (0, 0))
         panel = pygame.Rect(0, 0, 640, 520)
         panel.center = (w // 2, h // 2)
+        panel.y += int((1.0 - t) * 26)
         self.panel = panel
         shadow = pygame.Surface((panel.w + 24, panel.h + 24), pygame.SRCALPHA)
         pygame.draw.rect(shadow, (16, 44, 80, 80),
@@ -1042,7 +1124,8 @@ class FolderBrowser:
         surf.blit(shadow, (panel.x - 12, panel.y - 10))
         face = glass_face_surface(panel.w, panel.h, top=(255, 255, 255),
                                   bottom=(224, 239, 250), edge=PAL["border"],
-                                  radius=12, glossy=True, shadow=8)
+                                  radius=12, glossy=True, shadow=8,
+                                  alpha=246)
         surf.blit(face, panel.topleft)
         ts = TextCache.render("Choose a folder", 22, True, PAL["title_dark"])
         surf.blit(ts, (panel.x + 24, panel.y + 18))
@@ -1187,6 +1270,8 @@ class ForgeApp:
         self.running = True
         self.scroll = 0.0
         self.scroll_target = 0.0
+        self.start_ticks = pygame.time.get_ticks()
+        self.dt = 0.0
         self._scroll_drag = False
         self._scroll_grab = 0
         self.content_h = 0
@@ -1476,16 +1561,24 @@ class ForgeApp:
     # ------------------------------------------------------------------ #
 
     def _scrollbar_geometry(self):
+        """Windows 7 style scrollbar: 17px wide with arrow buttons at
+        both ends of the track."""
         if self.browser is not None or self.modal is not None:
             return None
         max_scroll = max(0, self.content_h + 24 - self.H)
         if max_scroll <= 0:
             return None
-        track = pygame.Rect(self.W - 13, 8, 9, self.H - 16)
-        ratio = max(0.1, min(1.0, self.H / (self.content_h + 24)))
-        bar_h = max(40, int(track.h * ratio))
+        sbw = 17
+        arrow_h = 17
+        top_arrow = pygame.Rect(self.W - sbw, 0, sbw, arrow_h)
+        bottom_arrow = pygame.Rect(self.W - sbw, self.H - arrow_h, sbw,
+                                   arrow_h)
+        track = pygame.Rect(self.W - sbw, arrow_h, sbw,
+                            self.H - arrow_h * 2)
+        ratio = max(0.08, min(1.0, self.H / (self.content_h + 24)))
+        bar_h = max(26, int(track.h * ratio))
         bar_y = track.y + int((track.h - bar_h) * self.scroll / max_scroll)
-        return track, bar_y, bar_h, max_scroll
+        return track, bar_y, bar_h, max_scroll, top_arrow, bottom_arrow
 
     def _animate_scroll(self, dt: float):
         max_scroll = max(0, self.content_h + 24 - self.H)
@@ -1496,6 +1589,30 @@ class ForgeApp:
         else:
             self.scroll += diff * min(1.0, dt * 12.0)
 
+    def _aurora_surface(self, w, h):
+        """Pre-rendered diagonal light streaks that drift through the
+        hero band (Aero light-play)."""
+        aw = max(64, w // 2)
+        if getattr(self, "_aurora", None) is not None and \
+                self._aurora.get_width() == aw:
+            return self._aurora
+        surf = pygame.Surface((aw, h), pygame.SRCALPHA)
+        slope = int(h * 0.35)
+        streaks = (
+            (int(aw * 0.10), int(aw * 0.22), 52),
+            (int(aw * 0.42), int(aw * 0.16), 38),
+            (int(aw * 0.68), int(aw * 0.26), 26),
+        )
+        for x0, ww, a in streaks:
+            for xx in range(ww):
+                tt = 1.0 - abs(xx - ww / 2) / max(1, ww / 2)
+                aa = int(a * tt * tt)
+                x = x0 + xx
+                pygame.draw.line(surf, (255, 255, 255, aa),
+                                 (x, 0), (x - slope, h))
+        self._aurora = surf
+        return surf
+
     def _content_surface(self):
         want = (self.W, self.content_h + 24)
         if self.content_surf is None or \
@@ -1505,6 +1622,7 @@ class ForgeApp:
         return self.content_surf
 
     def draw(self):
+        self.dt = self.clock.get_time() / 1000.0
         self._ensure_backgrounds()
         surf = self.window
         surf.blit(self.bg, (0, 0))
@@ -1514,8 +1632,13 @@ class ForgeApp:
         band = glass_face_surface(
             self.W, self.hero_rect.h, top=PAL["band_top"],
             bottom=PAL["band_bottom"], edge=PAL["border"], radius=0,
-            glossy=True)
+            glossy=True, alpha=242)
         csurf.blit(band, (0, 0))
+        aurora = self._aurora_surface(self.W, self.hero_rect.h)
+        aw = aurora.get_width()
+        xo = int((pygame.time.get_ticks() * 0.045) % (self.W + aw)) - aw
+        csurf.blit(aurora, (xo, 0))
+        csurf.blit(aurora, (xo + aw, 0))
 
         csurf.blit(title_halo("Bulk File Forge", 33, True),
                    (self.title_pos[0] - 3, self.title_pos[1] - 2))
@@ -1583,28 +1706,55 @@ class ForgeApp:
 
         geo = self._scrollbar_geometry()
         if geo is not None:
-            track, bar_y, bar_h, max_scroll = geo
-            active = self._scroll_drag or \
-                track.inflate(12, 0).collidepoint(pygame.mouse.get_pos())
-            pygame.draw.rect(
-                surf, with_alpha((255, 255, 255), 100),
-                track, border_radius=4)
-            if active:
-                thumb = glass_face_surface(
-                    track.w, bar_h, top=(250, 254, 255),
-                    bottom=(190, 218, 242), edge=(110, 155, 205),
-                    radius=4, glossy=True)
-            else:
+            track, bar_y, bar_h, max_scroll, top_arrow, bottom_arrow = geo
+            mouse = pygame.mouse.get_pos()
+            surf.blit(scrollbar_track_surface(track.w, track.h),
+                      track.topleft)
+            thumb_rect = pygame.Rect(track.x, bar_y, track.w, bar_h)
+            hover_thumb = (not self._scroll_drag) and \
+                thumb_rect.inflate(4, 0).collidepoint(mouse)
+            if self._scroll_drag:
                 thumb = glass_face_surface(
                     track.w, bar_h, top=(244, 250, 255),
-                    bottom=(168, 205, 235), edge=(116, 156, 198),
-                    radius=4, glossy=True)
+                    bottom=(150, 190, 226), edge=(90, 140, 190),
+                    radius=3, glossy=True)
+            elif hover_thumb:
+                thumb = glass_face_surface(
+                    track.w, bar_h, top=(240, 250, 255),
+                    bottom=(178, 210, 240), edge=(110, 158, 208),
+                    radius=3, glossy=True)
+            else:
+                thumb = glass_face_surface(
+                    track.w, bar_h, top=(252, 253, 255),
+                    bottom=(198, 207, 218), edge=(122, 138, 153),
+                    radius=3, glossy=True)
             surf.blit(thumb, (track.x, bar_y))
+            for arrow, up in ((top_arrow, True), (bottom_arrow, False)):
+                astate = "hover" if arrow.collidepoint(mouse) else "normal"
+                af = glass_face_surface(
+                    arrow.w, arrow.h,
+                    top=(253, 254, 255) if astate == "normal"
+                    else (236, 246, 255),
+                    bottom=(198, 207, 218) if astate == "normal"
+                    else (170, 205, 235),
+                    edge=(122, 138, 153) if astate == "normal"
+                    else (110, 158, 208),
+                    radius=3, glossy=True)
+                surf.blit(af, arrow.topleft)
+                ac = (60, 64, 70) if astate != "normal" else (90, 96, 104)
+                surf.blit(scroll_arrow_surface(up, ac),
+                          (arrow.centerx - 6, arrow.centery - 4))
 
         if self.browser is not None:
             self.browser.draw(surf)
         if self.modal is not None:
             self.modal.draw(surf)
+
+        age = (pygame.time.get_ticks() - self.start_ticks) / 1000.0
+        if age < 0.45:
+            fade = pygame.Surface((self.W, self.H), pygame.SRCALPHA)
+            fade.fill((10, 30, 55, int(200 * (1.0 - age / 0.45))))
+            surf.blit(fade, (0, 0))
 
         pygame.display.flip()
 
@@ -1674,7 +1824,8 @@ class ForgeApp:
                 self.kpi_rects, kpis):
             tile = glass_face_surface(
                 rect.w, rect.h, top=(255, 255, 255), bottom=(230, 242, 250),
-                edge=PAL["border"], radius=8, glossy=True, shadow=0)
+                edge=PAL["border"], radius=8, glossy=True, shadow=0,
+                alpha=236)
             surf.blit(tile, rect.topleft)
             if rect.w >= 128:
                 surf.blit(self.kpi_icons[kpi_key], (rect.x + 10, rect.y + 10))
@@ -1734,7 +1885,7 @@ class ForgeApp:
             elif event.type == pygame.MOUSEMOTION:
                 geo = self._scrollbar_geometry()
                 if geo is not None:
-                    track, bar_y, bar_h, max_scroll = geo
+                    track, bar_y, bar_h, max_scroll, ta, ba = geo
                     target = ((event.pos[1] - self._scroll_grab - track.y)
                               / max(1, track.h - bar_h)) * max_scroll
                     target = max(0.0, min(max_scroll, target))
@@ -1756,19 +1907,29 @@ class ForgeApp:
 
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             geo = self._scrollbar_geometry()
-            if geo is not None and event.pos[0] >= self.W - 18:
-                track, bar_y, bar_h, max_scroll = geo
+            if geo is not None and event.pos[0] >= self.W - 17:
+                track, bar_y, bar_h, max_scroll, top_arrow, bottom_arrow = geo
+                if top_arrow.collidepoint(event.pos):
+                    self.scroll_target = max(0.0, self.scroll_target - 140)
+                    return
+                if bottom_arrow.collidepoint(event.pos):
+                    self.scroll_target = min(max_scroll,
+                                             self.scroll_target + 140)
+                    return
                 if track.y <= event.pos[1] <= track.bottom:
                     if bar_y <= event.pos[1] <= bar_y + bar_h:
                         self._scroll_grab = event.pos[1] - bar_y
+                        self._scroll_drag = True
                     else:
-                        self._scroll_grab = bar_h // 2
-                        target = ((event.pos[1] - self._scroll_grab - track.y)
-                                  / max(1, track.h - bar_h)) * max_scroll
-                        target = max(0.0, min(max_scroll, target))
-                        self.scroll_target = target
-                        self.scroll = target
-                    self._scroll_drag = True
+                        page = max(120.0, self.H - 140.0)
+                        if event.pos[1] < bar_y:
+                            self.scroll_target = max(0.0,
+                                                     self.scroll_target
+                                                     - page)
+                        else:
+                            self.scroll_target = min(max_scroll,
+                                                     self.scroll_target
+                                                     + page)
                     return
 
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
