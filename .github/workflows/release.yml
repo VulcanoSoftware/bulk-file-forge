@@ -2,6 +2,8 @@ name: Build Release Binaries
 
 on:
   push:
+    branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -36,19 +38,24 @@ jobs:
           python-version: "3.12"
 
       - name: Install PyInstaller
-        run: python -m pip install --upgrade pip pyinstaller
+        run: python -m pip install --upgrade pip pyinstaller pygame
 
       - name: Build binary (Windows / Linux)
         if: runner.os != 'macOS'
         run: >
           pyinstaller --clean --noconfirm --onefile --windowed
-          --name BulkFileForge main.py
+          --name BulkFileForge
+          --icon "assets/app_icon.ico"
+          --add-data "assets$(python -c 'import os; print(os.pathsep)')assets"
+          main.py
 
       - name: Build app bundle (macOS)
         if: runner.os == 'macOS'
         run: >
           pyinstaller --clean --noconfirm --onedir --windowed
-          --name BulkFileForge main.py
+          --name BulkFileForge
+          --add-data "assets$(python -c 'import os; print(os.pathsep)')assets"
+          main.py
 
       - name: Package artifact
         shell: bash
@@ -75,17 +82,92 @@ jobs:
       group: release
       cancel-in-progress: false
     steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
       - name: Download all build artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
 
-      - name: Publish release
+      - name: Prepare build metadata
+        if: github.ref == 'refs/heads/main'
+        id: meta
+        run: |
+          {
+            echo "short=${GITHUB_SHA::7}"
+            echo "stamp=$(date -u +"%Y-%m-%d %H:%M UTC")"
+            echo "msg<<MSG_EOF"
+            git log -1 --pretty=%s
+            echo "MSG_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Move latest tag to this build
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/${{ github.repository }}/git/ref/tags/latest" > /dev/null 2>&1; then
+            gh api -X PATCH "repos/${{ github.repository }}/git/refs/tags/latest" \
+              -f sha="$GITHUB_SHA" -F force=true --silent
+          else
+            gh api -X POST "repos/${{ github.repository }}/git/refs" \
+              -f ref="refs/tags/latest" -f sha="$GITHUB_SHA" --silent
+          fi
+
+      - name: Publish rolling Latest Build release
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest' }}
-          name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'Latest Build' }}
-          prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+          tag_name: latest
+          name: Latest Build
+          prerelease: false
+          make_latest: true
+          body: |
+            Automated build of commit [`${{ steps.meta.outputs.short }}`](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}).
+            **Commit:** ${{ steps.meta.outputs.msg }}
+            **Built:** ${{ steps.meta.outputs.stamp }}
+
+            Every commit to main also gets its own archived release (`build-<sha>`).
+          files: dist/*
+          fail_on_unmatched_files: true
+
+      - name: Publish per-commit build release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ steps.meta.outputs.short }}
+          name: Build ${{ steps.meta.outputs.short }} — ${{ steps.meta.outputs.stamp }}
+          prerelease: false
+          make_latest: false
+          body: |
+            Permanent build archive for commit [`${{ steps.meta.outputs.short }}`](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}).
+            **Commit:** ${{ steps.meta.outputs.msg }}
+            **Built:** ${{ steps.meta.outputs.stamp }}
+          files: dist/*
+          fail_on_unmatched_files: true
+
+      - name: Clear Pre-release badges on build releases
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tags=$(gh api "repos/${{ github.repository }}/releases?per_page=100" \
+            --jq '.[] | select(.prerelease) | select(.tag_name == "latest" or (.tag_name | startswith("build-"))) | .tag_name')
+          for tag in $tags; do
+            id=$(gh api "repos/${{ github.repository }}/releases/tags/$tag" --jq '.id')
+            gh api -X PATCH "repos/${{ github.repository }}/releases/$id" \
+              -F prerelease=false --silent
+          done
+
+      - name: Publish version release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Release ${{ github.ref_name }}
+          prerelease: false
+          body: Release of ${{ github.ref_name }}
           files: dist/*
           fail_on_unmatched_files: true

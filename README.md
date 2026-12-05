@@ -1,8 +1,8 @@
-# ⚡ Bulk File Forge
+# ⚡ Bulk File Forge 
 
 [![Build & Release](https://github.com/VulcanoSoftware/bulk-file-forge/actions/workflows/release.yml/badge.svg)](https://github.com/VulcanoSoftware/bulk-file-forge/actions/workflows/release.yml)
 
-A fast, cross-platform desktop tool that generates thousands of random files in seconds — built for storage benchmarking, disk stress testing, and test fixtures. Pure Python (Tkinter GUI), zero third-party dependencies.
+A fast, cross-platform desktop tool that generates thousands of random files in seconds — built for storage benchmarking, disk stress testing, and test jobs. Pure Python with a Frutiger Aero pygame GUI — the only third-party dependency is `pygame`.
 
 ## 📦 Download
 
@@ -15,6 +15,8 @@ Ready-to-run binaries are built automatically on every commit:
 | macOS Intel / Apple Silicon | `BulkFileForge-macos-x64.zip` / `BulkFileForge-macos-arm64.zip` (`.app` bundles) |
 
 Grab them from the [Releases](https://github.com/VulcanoSoftware/bulk-file-forge/releases) page, or from the artifacts of any [Actions](https://github.com/VulcanoSoftware/bulk-file-forge/actions) run.
+
+The **Latest Build** release always points at the newest commit, and every commit to `main` also gets its own permanent `build-<sha>` release, so older builds stay downloadable.
 
 ## ✨ Features
 
@@ -31,16 +33,20 @@ Grab them from the [Releases](https://github.com/VulcanoSoftware/bulk-file-forge
 
 | Mode | Best for |
 | --- | --- |
-| Fast OS Cryptographic Bytes | Realistic incompressible data (`os.urandom`) |
-| Pseudo-Random Bytes | Fast generation, lower entropy |
-| Readable ASCII Alphanumeric Text | Human-readable payload testing |
-| Structured Fake Data | Realistic JSON / CSV / XML / log fixtures |
-| Sparse / Zero-Filled | Ultra-fast disk fill / stress |
-| Repeating Random Pattern | Max sustained SSD write throughput |
+| Random bytes (secure, realistic data) | Realistic incompressible data (`os.urandom`) |
+| Random bytes (fast) | Fast generation, lower entropy |
+| Readable text (letters and digits) | Human-readable payload testing |
+| Fake structured data (JSON / CSV / XML) | Realistic JSON / CSV / XML / log fixtures |
+| Zero-filled (fastest disk stress) | Ultra-fast disk fill / stress |
+| Repeating pattern (max SSD speed) | Max sustained SSD write throughput |
 
 ## ▶️ Run from Source
 
-Requires Python 3.10+ (Tkinter is bundled with Python; on Debian/Ubuntu: `sudo apt install python3-tk`).
+Requires Python 3.10+ and pygame:
+
+```bash
+pip install pygame
+```
 
 ```bash
 python main.py
