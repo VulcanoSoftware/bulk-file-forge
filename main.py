@@ -516,6 +516,46 @@ def checkbox_face(w: int, h: int, state: str):
     return _cache_face(key, face)
 
 
+_SWEEP_BANDS: dict = {}
+_WELCOME_BANDS: dict = {}
+
+
+def aero_sweep_band(h: int) -> pygame.Surface:
+    """Soft 26px light band that glides across a button on hover-in
+    (Frutiger Aero glass light-play)."""
+    hit = _SWEEP_BANDS.get(h)
+    if hit is not None:
+        return hit
+    w = 26
+    surf = pygame.Surface((w, max(1, h)), pygame.SRCALPHA)
+    for x in range(w):
+        f = 1.0 - abs(x - w / 2) / (w / 2)
+        a = int(52 * f * f)
+        if a > 0:
+            surf.fill((255, 255, 255, a), (x, 0, 1, max(1, h)))
+    _SWEEP_BANDS[h] = surf
+    return surf
+
+
+def welcome_sweep_band(h: int) -> pygame.Surface:
+    """One-shot diagonal light sweep that glides across the whole glass
+    window right after the fade-in."""
+    hit = _WELCOME_BANDS.get(h)
+    if hit is not None:
+        return hit
+    w = 340
+    slope = int(h * 0.5)
+    surf = pygame.Surface((w + slope + 4, max(1, h)), pygame.SRCALPHA)
+    for x in range(w):
+        f = 1.0 - abs(x - w / 2) / (w / 2)
+        a = int(58 * f * f)
+        if a > 0:
+            pygame.draw.line(surf, (255, 255, 255, a), (x, 0),
+                             (x - slope, h))
+    _WELCOME_BANDS[h] = surf
+    return surf
+
+
 def scrollbar_track_surface(w: int, h: int) -> pygame.Surface:
     """Windows 7 scrollbar track: light horizontal gradient
     (#e5e5e5 to #f0f0f0 over the first 20%) with thin border lines."""
@@ -830,6 +870,13 @@ class GlassButton:
         prate = 18.0 if ptarget > pprev else 12.0
         self.press_t = pprev + (ptarget - pprev) * \
             min(1.0, self.app.dt * prate)
+        # Frutiger Aero light-play: on every hover-in one soft light
+        # band glides across the glass face.
+        was_hover = getattr(self, "_was_hover", False)
+        if self.hover and self.enabled and not was_hover:
+            self.sweeping = True
+            self.sweep_t = 0.0
+        self._was_hover = self.hover
         face = self.face(w, h, "disabled" if not self.enabled else "normal")
         if self.enabled:
             # work on a copy: the cached face must never be mutated
@@ -844,6 +891,18 @@ class GlassButton:
                 face.blit(ov, (0, 0))
         shadow_off = 1 if (self.pressed and self.enabled) else 0
         surf.blit(face, (self.rect.x, self.rect.y + shadow_off))
+        if getattr(self, "sweeping", False) and self.enabled:
+            self.sweep_t = getattr(self, "sweep_t", 0.0) + \
+                self.app.dt * 2.4
+            band = aero_sweep_band(h)
+            clip = surf.get_clip()
+            surf.set_clip(self.rect)
+            sx = self.rect.x - band.get_width() + \
+                int(self.sweep_t * (w + band.get_width() * 2))
+            surf.blit(band, (sx, self.rect.y))
+            surf.set_clip(clip)
+            if self.sweep_t >= 1.0:
+                self.sweeping = False
         icon = self.icon if (self.icon is not None and self.enabled) \
             else None
         text_surf = TextCache.render(self.label, self.text_size, self.bold,
@@ -1125,7 +1184,13 @@ class Dropdown:
                             item.centery - oink.h // 2 - oink.y))
         if t < 0.98:
             panel.set_alpha(int(255 * t))
-        surf.blit(panel, (list_rect.x, list_rect.y + int((1.0 - t) * -14)))
+        # ease-out-back: the popup overshoots by ~1px and settles, like
+        # a real Win7 menu unrolling.
+        since = getattr(self, "open_since", 0)
+        p = min(1.0, (pygame.time.get_ticks() - since) / 170.0)
+        c1 = 1.70158
+        e = 1.0 + (c1 + 1.0) * (p - 1.0) ** 3 + c1 * (p - 1.0) ** 2
+        surf.blit(panel, (list_rect.x, list_rect.y + int((1.0 - e) * -16)))
 
     def list_rect(self) -> pygame.Rect:
         list_h = min(len(self.options), 6) * 30 + 2
@@ -1152,6 +1217,7 @@ class Dropdown:
                 return True
             if self.rect.collidepoint(pos):
                 self.open = True
+                self.open_since = pygame.time.get_ticks()
                 return True
         return False
 
@@ -1185,8 +1251,20 @@ class Checkbox:
             face.blit(ov, (0, 0))
         surf.blit(face, box.topleft)
         if self.checked:
-            surf.blit(aa_check_surface(box.w, box.h, (74, 95, 151)),
-                      box.topleft)
+            chk = aa_check_surface(box.w, box.h, (74, 95, 151))
+            p = min(1.0, (pygame.time.get_ticks() -
+                          getattr(self, "pop_since", 0)) / 200.0)
+            if p < 1.0:
+                # the tick springs in with a tiny overshoot
+                c1 = 1.70158
+                s = 1.0 + (c1 + 1.0) * (p - 1.0) ** 3 + c1 * (p - 1.0) ** 2
+                w2 = max(2, int(chk.get_width() * s))
+                h2 = max(2, int(chk.get_height() * s))
+                chk = pygame.transform.smoothscale(chk, (w2, h2))
+                surf.blit(chk, (box.centerx - w2 // 2,
+                                box.centery - h2 // 2))
+            else:
+                surf.blit(chk, box.topleft)
         ts = TextCache.render(self.label, 17, False, PAL["fg"])
         cink = TextCache.ink(self.label, 17, False)
         surf.blit(ts, (box.right + 8, box.centery - cink.h // 2 - cink.y))
@@ -1197,6 +1275,7 @@ class Checkbox:
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             if self.rect.collidepoint(pos):
                 self.checked = not self.checked
+                self.pop_since = pygame.time.get_ticks()
                 if self.on_toggle:
                     self.on_toggle(self.checked)
                 return True
@@ -1373,6 +1452,13 @@ class ProgressBar:
                     surf.blit(tile, (x, self.rect.y + 2))
                     x += period
                 surf.set_clip(outer)
+                # Aero breathing glow over the green fill
+                pulse = 0.5 + 0.5 * math.sin(
+                    pygame.time.get_ticks() * 0.006)
+                glow = pygame.Surface((max(1, fill_w), fill_h),
+                                      pygame.SRCALPHA)
+                glow.fill((255, 255, 255, int(30 * pulse)))
+                surf.blit(glow, (self.rect.x + 2, self.rect.y + 2))
 
 
 class Modal:
@@ -1415,7 +1501,7 @@ class Modal:
         self.appear_t = min(1.0, getattr(self, "appear_t", 0.0)
                             + self.app.dt * 3.6)
         t = self.appear_t
-        dy = int((1.0 - t) * 44)
+        dy = int((1.0 - (1.0 - t) ** 3) * 48)
         if dy:
             self.panel.y += dy
             for btn in self.buttons:
@@ -1495,7 +1581,7 @@ class FolderBrowser:
         surf.blit(dim, (0, 0))
         panel = pygame.Rect(0, 0, 640, 520)
         panel.center = (w // 2, h // 2)
-        panel.y += int((1.0 - t) * 44)
+        panel.y += int((1.0 - (1.0 - t) ** 3) * 48)
         self.panel = panel
         shadow = pygame.Surface((panel.w + 24, panel.h + 24), pygame.SRCALPHA)
         pygame.draw.rect(shadow, (16, 44, 80, 80),
@@ -2184,6 +2270,15 @@ class ForgeApp:
             fade = pygame.Surface((self.W, self.H), pygame.SRCALPHA)
             fade.fill((10, 30, 55, int(235 * (1.0 - age / 0.7))))
             surf.blit(fade, (0, 0))
+        # Frutiger Aero welcome: right after the fade-in one soft light
+        # band glides diagonally across the whole glass window.
+        if 0.55 <= age < 1.85:
+            p = min(1.0, (age - 0.55) / 1.3)
+            e = 1.0 - (1.0 - p) ** 3
+            band = welcome_sweep_band(self.H)
+            bx = int(-band.get_width() +
+                     e * (self.W + band.get_width()))
+            surf.blit(band, (bx, 0))
 
         pygame.display.flip()
 
@@ -2272,6 +2367,16 @@ class ForgeApp:
             ("speed", "Speed", self.stat_speed),
             ("time", "Elapsed", self.stat_time),
         )
+        vals = {k: v for k, _, v in kpis}
+        prev_vals = getattr(self, "_kpi_vals", None)
+        flashes = getattr(self, "_kpi_flash", None)
+        if flashes is None or prev_vals is None:
+            flashes, prev_vals = {}, vals
+        for k, v in vals.items():
+            if prev_vals.get(k) != v:
+                flashes[k] = 1.0
+            flashes[k] = max(0.0, flashes.get(k, 0.0) - self.dt * 1.8)
+        self._kpi_vals, self._kpi_flash = vals, flashes
         caps = [TextCache.render(cap, 14, False, PAL["fg_soft"])
                 for _, cap, _ in kpis]
         # Keep the four tiles uniform: captions sit beside the icons
@@ -2287,6 +2392,15 @@ class ForgeApp:
                 edge=PAL["border"], radius=8, glossy=True, shadow=0,
                 alpha=236)
             surf.blit(tile, rect.topleft)
+            fl = flashes.get(kpi_key, 0.0)
+            if fl > 0.02:
+                glow = pygame.Surface(rect.size, pygame.SRCALPHA)
+                pygame.draw.rect(glow, (64, 174, 240, int(80 * fl)),
+                                 (0, 0, rect.w, rect.h), 2, border_radius=8)
+                pygame.draw.rect(glow, (198, 230, 249, int(34 * fl)),
+                                 (2, 2, rect.w - 4, rect.h - 4),
+                                 border_radius=6)
+                surf.blit(glow, rect.topleft)
             cap_ink = TextCache.ink(caption, 14, False)
             if rect.w < 128:
                 surf.blit(cap, (rect.x + 12, rect.y + 14))
