@@ -294,6 +294,39 @@ def scroll_arrow_surface(up: bool, color):
     return _cache_face(key, base)
 
 
+def win7_scroll_thumb(w: int, h: int, state: str) -> pygame.Surface:
+    """Pixel-faithful Windows 7 scrollbar thumb, colors measured from
+    a real Win7 capture.
+    normal: light vertical gradient, gray 1px border, white top highlight.
+    hot:    horizontal gradient (dark left, light right), darker 1px
+            border and the signature blue accent lines on top and bottom."""
+    key = ("w7thumb", w, h, state)
+    hit = _FACE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    w, h = max(3, w), max(3, h)
+    surf = pygame.Surface((w, h), pygame.SRCALPHA)
+    if state == "hot":
+        border = (124, 129, 131)
+        left, right = (128, 132, 136), (219, 217, 219)
+        blue = (70, 150, 208)
+        for x in range(1, w - 1):
+            c = mix(left, right, (x - 1) / max(1, w - 3))
+            pygame.draw.line(surf, c, (x, 1), (x, h - 2))
+        pygame.draw.rect(surf, border, (0, 0, w, h), 1)
+        pygame.draw.line(surf, blue, (1, 0), (w - 2, 0))
+        pygame.draw.line(surf, blue, (1, h - 1), (w - 2, h - 1))
+    else:
+        top, bottom = (252, 252, 252), (217, 220, 224)
+        border = (160, 166, 172)
+        for y in range(1, h - 1):
+            c = mix(top, bottom, (y - 1) / max(1, h - 3))
+            pygame.draw.line(surf, c, (1, y), (w - 2, y))
+        pygame.draw.rect(surf, border, (0, 0, w, h), 1)
+        pygame.draw.line(surf, (255, 255, 255), (2, 1), (w - 3, 1))
+    return _cache_face(key, surf)
+
+
 def checkbox_face(w: int, h: int, state: str):
     key = ("chkbox", w, h, state)
     hit = _FACE_CACHE.get(key)
@@ -323,7 +356,7 @@ def scrollbar_track_surface(w: int, h: int) -> pygame.Surface:
         return hit
     surf = pygame.Surface((max(1, w), max(1, h)), pygame.SRCALPHA)
     for y in range(h):
-        c = mix((246, 247, 249), (239, 240, 243), y / max(1, h - 1))
+        c = mix((251, 250, 248), (227, 228, 226), y / max(1, h - 1))
         surf.fill((*c, 255), (0, y, w, 1))
     pygame.draw.line(surf, (204, 210, 217, 255), (0, 0), (0, h - 1))
     pygame.draw.line(surf, (204, 210, 217, 255),
@@ -1779,37 +1812,26 @@ class ForgeApp:
             surf.blit(scrollbar_track_surface(track.w, track.h),
                       track.topleft)
             thumb_rect = pygame.Rect(track.x, bar_y, track.w, bar_h)
-            hover_thumb = (not self._scroll_drag) and \
+            hot = self._scroll_drag or \
                 thumb_rect.inflate(4, 0).collidepoint(mouse)
-            if self._scroll_drag:
-                thumb = glass_face_surface(
-                    track.w, bar_h, top=(240, 246, 252),
-                    bottom=(158, 192, 224), edge=(96, 142, 194),
-                    radius=2, glossy=True)
-            elif hover_thumb:
-                thumb = glass_face_surface(
-                    track.w, bar_h, top=(233, 246, 255),
-                    bottom=(180, 208, 235), edge=(112, 162, 212),
-                    radius=2, glossy=True)
-            else:
-                thumb = glass_face_surface(
-                    track.w, bar_h, top=(253, 253, 253),
-                    bottom=(216, 220, 226), edge=(140, 148, 158),
-                    radius=2, glossy=True)
+            thumb = win7_scroll_thumb(track.w, bar_h,
+                                      "hot" if hot else "normal")
             surf.blit(thumb, (track.x, bar_y))
             for arrow, up in ((top_arrow, True), (bottom_arrow, False)):
                 astate = "hover" if arrow.collidepoint(mouse) else "normal"
-                af = glass_face_surface(
-                    arrow.w, arrow.h,
-                    top=(250, 251, 253) if astate == "normal"
-                    else (233, 246, 255),
-                    bottom=(224, 228, 233) if astate == "normal"
-                    else (176, 207, 235),
-                    edge=(172, 180, 190) if astate == "normal"
-                    else (112, 162, 212),
-                    radius=2, glossy=True)
+                if astate == "hover":
+                    af = glass_face_surface(
+                        arrow.w, arrow.h, top=(250, 249, 247),
+                        bottom=(243, 242, 243), edge=(62, 146, 202),
+                        radius=2, glossy=False)
+                    ac = (13, 13, 13)
+                else:
+                    af = glass_face_surface(
+                        arrow.w, arrow.h, top=(252, 252, 252),
+                        bottom=(217, 220, 224), edge=(160, 166, 172),
+                        radius=2, glossy=False)
+                    ac = (64, 64, 64)
                 surf.blit(af, arrow.topleft)
-                ac = (60, 64, 70) if astate != "normal" else (80, 86, 94)
                 surf.blit(scroll_arrow_surface(up, ac),
                           (arrow.centerx - 6, arrow.centery - 4))
 
