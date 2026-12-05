@@ -219,22 +219,71 @@ def bg_gradient_surface(w: int, h: int) -> pygame.Surface:
 
 
 
-def input_face(w: int, h: int, edge) -> pygame.Surface:
-    """Aero input face: subtle white-to-ice-blue gradient plus 1px edge."""
-    key = ("input", w, h, tuple(edge))
+def input_face(w: int, h: int, sides) -> pygame.Surface:
+    """Windows 7 textbox face: white fill plus the theme's four-side
+    border (sides = (top, right, bottom, left) colors)."""
+    if len(sides) and isinstance(sides[0], int):
+        sides = (sides, sides, sides, sides)
+    sides = tuple(tuple(s) for s in sides)
+    key = ("input", w, h, sides)
     hit = _FACE_CACHE.get(key)
     if hit is not None:
         return hit
     surf = pygame.Surface((max(1, w), max(1, h)), pygame.SRCALPHA)
-    rad = 3
+    rad = 2
     for y in range(h):
-        c = mix((255, 255, 255), (236, 245, 252), y / max(1, h - 1))
         i_left, i_right = row_insets(y, h, w, rad)
         span = w - i_left - i_right
         if span > 0:
-            surf.fill((*c, 255), (i_left, y, span, 1))
-    pygame.draw.rect(surf, (*edge, 255), (0, 0, w, h), 1, border_radius=rad)
+            surf.fill((255, 255, 255, 255), (i_left, y, span, 1))
+    top, right, bottom, left = sides
+    if h >= 2 and w >= 2:
+        pygame.draw.line(surf, (*top, 255), (1, 0), (max(1, w - 2), 0))
+        pygame.draw.line(surf, (*bottom, 255), (1, h - 1),
+                         (max(1, w - 2), h - 1))
+        for y in range(1, h - 1):
+            surf.set_at((0, y), (*left, 255))
+            surf.set_at((w - 1, y), (*right, 255))
+    else:
+        pygame.draw.rect(surf, (*top, 255), (0, 0, w, h), 1)
     return _cache_face(key, surf)
+
+
+def stops_gradient_surface(w: int, h: int, stops, alpha: int = 255):
+    """Vertical gradient from explicit CSS-style color stops.
+    stops = ((pos, color), ...); two stops sharing a position create a
+    hard step (like the 45% hard stop of the Windows 7 theme)."""
+    surf = pygame.Surface((max(1, w), max(1, h)), pygame.SRCALPHA)
+    n = len(stops)
+    for y in range(h):
+        t = y / max(1, h - 1)
+        c = stops[0][1]
+        for i in range(n - 1):
+            p0, c0 = stops[i]
+            p1, c1 = stops[i + 1]
+            if t <= p0:
+                c = c0
+                break
+            if t < p1:
+                f = (t - p0) / max(0.0001, p1 - p0)
+                c = mix(c0, c1, f)
+                break
+        else:
+            c = stops[-1][1]
+        surf.fill((*c, alpha), (0, y, w, 1))
+    return surf
+
+
+def win7_rim_surface(w: int, h: int, edge, radius: int = 3,
+                     rim=(255, 255, 255, 204)) -> pygame.Surface:
+    """Windows 7 element edge: 1px white inner rim plus 1px outer
+    border (the theme's inset 0 0 0 1px #fffc shadow)."""
+    surf = pygame.Surface((max(1, w), max(1, h)), pygame.SRCALPHA)
+    pygame.draw.rect(surf, rim, (1, 1, max(1, w - 2), max(1, h - 2)),
+                     1, border_radius=max(0, radius - 1))
+    pygame.draw.rect(surf, (*tuple(edge), 255), (0, 0, w, h), 1,
+                     border_radius=radius)
+    return surf
 
 
 def aa_circle_face(size: int, ring, fill, dot=None, ring_w: int = 2):
@@ -294,12 +343,30 @@ def scroll_arrow_surface(up: bool, color):
     return _cache_face(key, base)
 
 
+def _scroll_grip_surface() -> pygame.Surface:
+    """The 9x10 grip-dot dash pattern of the Windows 7 scrollbar thumb
+    (pixel values from the 7.css theme asset)."""
+    key = ("w7grip",)
+    hit = _FACE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    surf = pygame.Surface((9, 10), pygame.SRCALPHA)
+    dash_top = (54, 96, 123, 117, 119, 146, 176)
+    dash_low = (103, 162, 176, 176, 177, 187, 203)
+    for y0 in (1, 4, 7):
+        for i, v in enumerate(dash_top):
+            surf.set_at((1 + i, y0), (v, v, v, 255))
+        for i, v in enumerate(dash_low):
+            surf.set_at((1 + i, y0 + 1), (v, v, v, 255))
+    return _cache_face(key, surf)
+
+
 def win7_scroll_thumb(w: int, h: int, state: str) -> pygame.Surface:
-    """Pixel-faithful Windows 7 scrollbar thumb, colors measured from
-    a real Win7 capture.
-    normal: light vertical gradient, gray 1px border, white top highlight.
-    hot:    horizontal gradient (dark left, light right), darker 1px
-            border and the signature blue accent lines on top and bottom."""
+    """Windows 7 scrollbar thumb.
+    normal: 7.css theme gradient (hard stop at 45%) with the classic
+            grip dots, gray border and white inner rim.
+    hot:    pixel-measured hot thumb (horizontal gradient, darker
+            border, blue accent lines on top and bottom)."""
     key = ("w7thumb", w, h, state)
     hit = _FACE_CACHE.get(key)
     if hit is not None:
@@ -317,47 +384,76 @@ def win7_scroll_thumb(w: int, h: int, state: str) -> pygame.Surface:
         pygame.draw.line(surf, blue, (1, 0), (w - 2, 0))
         pygame.draw.line(surf, blue, (1, h - 1), (w - 2, h - 1))
     else:
-        top, bottom = (252, 252, 252), (217, 220, 224)
-        border = (160, 166, 172)
-        for y in range(1, h - 1):
-            c = mix(top, bottom, (y - 1) / max(1, h - 3))
-            pygame.draw.line(surf, c, (1, y), (w - 2, y))
+        border = (142, 143, 143)
+        for x in range(1, w - 1):
+            t = (x - 1) / max(1, w - 3)
+            if t < 0.45:
+                c = (242, 242, 242)
+            else:
+                c = mix((235, 235, 235), (207, 207, 207),
+                        (t - 0.45) / 0.55)
+            pygame.draw.line(surf, c, (x, 1), (x, h - 2))
         pygame.draw.rect(surf, border, (0, 0, w, h), 1)
-        pygame.draw.line(surf, (255, 255, 255), (2, 1), (w - 3, 1))
+        pygame.draw.rect(surf, (255, 255, 255, 204),
+                         (1, 1, w - 2, h - 2), 1)
+        if w >= 11 and h >= 14:
+            surf.blit(_scroll_grip_surface(),
+                      ((w - 9) // 2, (h - 10) // 2))
     return _cache_face(key, surf)
 
 
 def checkbox_face(w: int, h: int, state: str):
+    """Windows 7 checkbox well: light face with the theme's inset
+    shadows; hover tints it sky blue (7.css tokens)."""
     key = ("chkbox", w, h, state)
     hit = _FACE_CACHE.get(key)
     if hit is not None:
         return hit
     if state == "checked":
-        face = glass_face_surface(
-            w, h, top=(112, 178, 236), bottom=(30, 108, 192),
-            edge=(20, 80, 152), radius=5, glossy=True)
-    elif state == "hover":
-        face = glass_face_surface(
-            w, h, top=(252, 254, 255), bottom=(226, 239, 250),
-            edge=(148, 178, 208), radius=5, glossy=True)
+        state = "normal"
+    if state == "hover":
+        bg, edge = (233, 247, 254), (60, 127, 177)
+        inner, tl = (222, 249, 250), (121, 198, 249)
+        br, soft = (198, 233, 252), (177, 223, 253)
     else:
-        face = glass_face_surface(
-            w, h, top=(255, 255, 255), bottom=(245, 251, 255),
-            edge=(172, 192, 212), radius=5, glossy=True)
+        bg, edge = (246, 246, 246), (142, 143, 143)
+        inner, tl = (244, 244, 244), (174, 174, 174)
+        br, soft = (221, 221, 221), (204, 204, 204)
+    ss = 4
+    big = pygame.Surface((w * ss, h * ss), pygame.SRCALPHA)
+    pygame.draw.rect(big, (*bg, 255), (0, 0, w * ss, h * ss),
+                     border_radius=2 * ss)
+    pygame.draw.rect(big, (*soft, 110),
+                     (2 * ss, 2 * ss, w * ss - 4 * ss, h * ss - 4 * ss),
+                     2 * ss, border_radius=ss)
+    pygame.draw.rect(big, (*inner, 255),
+                     (ss, ss, w * ss - 2 * ss, h * ss - 2 * ss), ss)
+    pygame.draw.line(big, (*tl, 255), (2 * ss, 2 * ss),
+                     (w * ss - 2 * ss, 2 * ss), ss)
+    pygame.draw.line(big, (*tl, 255), (2 * ss, 2 * ss),
+                     (2 * ss, h * ss - 2 * ss), ss)
+    pygame.draw.line(big, (*br, 255), (2 * ss, h * ss - 2 * ss),
+                     (w * ss - 2 * ss, h * ss - 2 * ss), ss)
+    pygame.draw.line(big, (*br, 255), (w * ss - 2 * ss, 2 * ss),
+                     (w * ss - 2 * ss, h * ss - 2 * ss), ss)
+    pygame.draw.rect(big, (*edge, 255), (0, 0, w * ss, h * ss),
+                     ss, border_radius=2 * ss)
+    face = pygame.transform.smoothscale(big, (w, h))
     return _cache_face(key, face)
 
 
 def scrollbar_track_surface(w: int, h: int) -> pygame.Surface:
-    """Windows 7 scrollbar track: light vertical gradient with a thin
-    border line on the left and right side."""
+    """Windows 7 scrollbar track: light horizontal gradient
+    (#e5e5e5 to #f0f0f0 over the first 20%) with thin border lines."""
     key = ("sbtrack", w, h)
     hit = _FACE_CACHE.get(key)
     if hit is not None:
         return hit
     surf = pygame.Surface((max(1, w), max(1, h)), pygame.SRCALPHA)
-    for y in range(h):
-        c = mix((251, 250, 248), (227, 228, 226), y / max(1, h - 1))
-        surf.fill((*c, 255), (0, y, w, 1))
+    span = max(1, int(w * 0.2))
+    for x in range(w):
+        c = mix((229, 229, 229), (240, 240, 240), min(1.0, x / span))
+        surf.fill((*c, 255), (x, 0, 1, h))
     pygame.draw.line(surf, (204, 210, 217, 255), (0, 0), (0, h - 1))
     pygame.draw.line(surf, (204, 210, 217, 255),
                      (w - 1, 0), (w - 1, h - 1))
@@ -542,35 +638,54 @@ def title_halo(text: str, size: int, bold: bool, alpha: int = 120):
 # --------------------------------------------------------------------------- #
 
 def button_face(w: int, h: int, kind: str, state: str) -> pygame.Surface:
+    """Windows 7 command button: hard-stop gradient at 45%, 1px white
+    inner rim and the theme border colors per state (7.css tokens)."""
     key = ("btn", w, h, kind, state)
     hit = _FACE_CACHE.get(key)
     if hit is not None:
         return hit
     base = GlassButton.kinds[kind]
+    if kind == "glass":
+        if state == "disabled":
+            stops = ((0.0, (244, 244, 244)), (1.0, (244, 244, 244)))
+            edge = (173, 178, 181)
+        elif state == "hover":
+            stops = ((0.0, (234, 246, 253)), (0.45, (234, 246, 253)),
+                     (0.45, (190, 230, 253)), (1.0, (167, 217, 245)))
+            edge = (60, 127, 177)
+        elif state == "pressed":
+            stops = ((0.0, (229, 244, 252)), (0.3, (196, 229, 246)),
+                     (0.5, (196, 229, 246)), (0.5, (152, 209, 239)),
+                     (1.0, (104, 179, 219)))
+            edge = (109, 145, 171)
+        else:
+            stops = ((0.0, (242, 242, 242)), (0.45, (242, 242, 242)),
+                     (0.45, (235, 235, 235)), (1.0, (207, 207, 207)))
+            edge = (142, 143, 143)
+        face = stops_gradient_surface(w, h, stops)
+        face.blit(win7_rim_surface(w, h, edge, radius=3), (0, 0))
+        return _cache_face(key, face)
+    cap = mix(base["top"], (255, 255, 255), 0.30)
     if state == "disabled":
-        if kind == "glass":
-            top = mix(base["top"], (240, 244, 248), 0.55)
-            bottom = mix(base["bottom"], (240, 244, 248), 0.55)
-            edge = mix(base["edge"], (208, 216, 224), 0.6)
-        else:
-            top = bottom = (229, 233, 238)
-            edge = (204, 210, 218)
+        stops = ((0.0, (229, 233, 238)), (1.0, (229, 233, 238)))
+        edge = (204, 210, 218)
     elif state == "hover":
-        if kind == "glass":
-            top, bottom = (232, 246, 255), (196, 224, 248)
-            edge = (86, 140, 196)
-        else:
-            top = mix(base["top"], (255, 255, 255), 0.12)
-            bottom = mix(base["bottom"], (255, 255, 255), 0.08)
-            edge = mix(base["edge"], (0, 0, 0), 0.08)
+        hi_t = mix(base["top"], (255, 255, 255), 0.22)
+        hi_b = mix(base["bottom"], (255, 255, 255), 0.10)
+        stops = ((0.0, hi_t), (0.45, hi_t), (0.45, hi_b), (1.0, hi_b))
+        edge = mix(base["edge"], (0, 0, 0), 0.08)
     elif state == "pressed":
-        top = mix(base["bottom"], (0, 0, 0), 0.08)
-        bottom = mix(base["bottom"], (0, 0, 0), 0.12)
+        lo_t = mix(base["bottom"], (0, 0, 0), 0.06)
+        lo_b = mix(base["bottom"], (0, 0, 0), 0.14)
+        stops = ((0.0, lo_t), (0.45, lo_t), (0.45, lo_b), (1.0, lo_b))
         edge = mix(base["edge"], (0, 0, 0), 0.18)
     else:
-        top, bottom, edge = base["top"], base["bottom"], base["edge"]
-    face = glass_face_surface(w, h, top=top, bottom=bottom, edge=edge,
-                              radius=8, glossy=True, shadow=0)
+        stops = ((0.0, cap), (0.45, cap), (0.45, base["top"]),
+                 (1.0, base["bottom"]))
+        edge = base["edge"]
+    face = stops_gradient_surface(w, h, stops)
+    face.blit(win7_rim_surface(w, h, edge, radius=3,
+                               rim=(255, 255, 255, 130)), (0, 0))
     return _cache_face(key, face)
 
 
@@ -621,7 +736,7 @@ class GlassButton:
 
     def text_color(self) -> tuple:
         if not self.enabled:
-            return (118, 138, 158)
+            return (131, 131, 131)
         return self.kinds[self.kind]["text"]
 
     def draw(self, surf):
@@ -637,9 +752,11 @@ class GlassButton:
         else:
             state = "normal"
         target = 1.0 if state == "hover" else 0.0
-        self.anim_t = getattr(self, "anim_t", 0.0) + \
-            (target - getattr(self, "anim_t", 0.0)) * \
-            min(1.0, self.app.dt * 10.0)
+        prev_t = getattr(self, "anim_t", 0.0)
+        rate = 14.0 if target > prev_t else 3.5
+        self.anim_t = prev_t + \
+            (target - prev_t) * \
+            min(1.0, self.app.dt * rate)
         if state == "hover" and self.anim_t < 0.98:
             base = self.face(w, h, "normal")
             hf = self.face(w, h, "hover").copy()
@@ -699,10 +816,13 @@ class TextEntry:
         self.blink = 0.0
 
     def face(self, w: int, h: int) -> pygame.Surface:
-        return input_face(
-            w, h,
-            hexc(PAL["cyan"]) if self.focused
-            else hexc(PAL["input_border"]))
+        if self.focused:
+            sides = ((61, 123, 173), (164, 201, 227),
+                     (183, 217, 237), (181, 207, 231))
+        else:
+            sides = ((171, 173, 179), (219, 223, 230),
+                     (227, 233, 239), (226, 227, 234))
+        return input_face(w, h, sides)
 
     def draw(self, surf):
         w, h = self.rect.size
@@ -799,7 +919,8 @@ class Dropdown:
                 self.on_change(value)
 
     def face(self, w: int, h: int) -> pygame.Surface:
-        return input_face(w, h, hexc(PAL["input_border"]))
+        return input_face(w, h, ((171, 173, 179), (219, 223, 230),
+                                 (227, 233, 239), (226, 227, 234)))
 
     def draw(self, surf):
         w, h = self.rect.size
@@ -891,8 +1012,8 @@ class Checkbox:
         ct = getattr(self, "check_t", target)
         surf.blit(checkbox_face(box.w, box.h, state), box.topleft)
         if ct > 0.02:
-            mark = checkbox_face(box.w, box.h, "checked")
-            chk = aa_check_surface(box.w, box.h, (255, 255, 255))
+            mark = checkbox_face(box.w, box.h, state)
+            chk = aa_check_surface(box.w, box.h, (74, 95, 151))
             if ct < 0.98:
                 mark = mark.copy()
                 mark.set_alpha(int(255 * ct))
@@ -983,23 +1104,31 @@ class ProgressBar:
         key = (w, h)
         if key not in self._track:
             sw, sh = w * SS, h * SS
-            rr = 5 * SS
+            rr = 3 * SS
             surf = pygame.Surface((sw, sh), pygame.SRCALPHA)
+            p1, p2 = 3.0 / 15.0, 6.0 / 15.0
             for y in range(sh):
                 t = y / max(1, sh - 1)
-                c = mix((255, 255, 255), hexc(PAL["progress_track"]), t)
+                if t <= p1:
+                    c = mix((243, 243, 243), (252, 252, 252), t / p1)
+                elif t <= p2:
+                    c = mix((252, 252, 252), (219, 219, 219),
+                            (t - p1) / (p2 - p1))
+                elif t <= 0.62:
+                    c = mix((219, 219, 219), (202, 202, 202),
+                            (t - p2) / (0.62 - p2))
+                else:
+                    c = mix((202, 202, 202), (213, 213, 213),
+                            (t - 0.62) / 0.38)
                 i_left, i_right = row_insets(y, sh, sw, rr)
                 span = sw - i_left - i_right
                 if span > 0:
                     surf.fill((*c, 255), (i_left, y, span, 1))
-            for y in range(sh):
-                i_left, i_right = row_insets(y, sh, sw, rr)
-                if sw - i_left - i_right < 2:
-                    continue
-                surf.set_at((i_left, y), with_alpha(hexc(PAL["border"]), 255))
-                surf.set_at((sw - 1 - i_right, y),
-                            with_alpha(hexc(PAL["border"]), 255))
             surf = pygame.transform.smoothscale(surf, (w, h))
+            pygame.draw.rect(surf, (142, 143, 143, 255), (0, 0, w, h), 1,
+                             border_radius=3)
+            pygame.draw.rect(surf, (243, 243, 243, 120),
+                             (1, 1, w - 2, h - 2), 1, border_radius=2)
             self._track[key] = surf
         return self._track[key]
 
@@ -1009,16 +1138,21 @@ class ProgressBar:
         if hit is not None:
             return hit
         sw, sh = max(2, fw * SS), max(2, fh * SS)
-        rr = 4 * SS
+        rr = 2 * SS
         fill = pygame.Surface((sw, sh), pygame.SRCALPHA)
-        fill_a = hexc(PAL["progress_fill_a"])
-        fill_b = hexc(PAL["progress_fill_b"])
-        gh = max(2, int(sh * 0.45)) if sh >= 8 else 0
+        green = (11, 216, 44)
+        p1, p2 = 3.0 / 15.0, 6.0 / 15.0
         for y in range(sh):
-            c = mix(fill_a, fill_b, y / max(1, sh - 1))
-            if y < gh:
-                c = mix(c, (255, 255, 255),
-                        0.38 * (1.0 - y / max(1, gh)) ** 1.4)
+            t = y / max(1, sh - 1)
+            c = green
+            if t <= p1:
+                c = mix(c, mix((243, 243, 243), (252, 252, 252), t / p1),
+                        0.69)
+            elif t <= p2:
+                c = mix(c, mix((252, 252, 252), (219, 219, 219),
+                               (t - p1) / (p2 - p1)), 0.69)
+            if t > 0.65:
+                c = mix(c, (255, 255, 255), 0.33 * (t - 0.65) / 0.35)
             i_left, i_right = row_insets(y, sh, sw, rr)
             span = sw - i_left - i_right
             if span > 0:
@@ -1660,7 +1794,8 @@ class ForgeApp:
             self.scroll += diff * min(1.0, dt * 12.0)
 
     def _button_glow(self, size):
-        """Soft white pulsing glow ring drawn around a busy button."""
+        """Soft cyan pulsing glow ring (Windows 7 default-button
+        pulse, #34deff)."""
         if not hasattr(self, "_glow_cache"):
             self._glow_cache = {}
         key = tuple(size)
@@ -1670,7 +1805,7 @@ class ForgeApp:
         w, h = size
         surf = pygame.Surface((w + 8, h + 8), pygame.SRCALPHA)
         for i, a in ((6, 24), (4, 40), (2, 56)):
-            pygame.draw.rect(surf, (255, 255, 255, a),
+            pygame.draw.rect(surf, (52, 222, 255, a),
                              (4 - i, 4 - i, w + i * 2, h + i * 2),
                              2, border_radius=9 + i)
         self._glow_cache[key] = surf
@@ -1721,6 +1856,22 @@ class ForgeApp:
             bottom=PAL["band_bottom"], edge=PAL["border"], radius=0,
             glossy=True, alpha=242)
         csurf.blit(band, (0, 0))
+        wg = getattr(self, "_wgrad", None)
+        if wg is None or wg.get_width() != self.W:
+            wg = pygame.Surface((self.W, self.hero_rect.h), pygame.SRCALPHA)
+            for x in range(self.W):
+                t = x / max(1, self.W - 1)
+                if t < 0.5:
+                    f = t / 0.5
+                    v = int(255 - 255 * f)
+                    a = int(102 - 76 * f)
+                else:
+                    f = (t - 0.5) / 0.5
+                    v = int(255 * f)
+                    a = int(26 + 25 * f)
+                wg.fill((v, v, v, a), (x, 0, 1, self.hero_rect.h))
+            self._wgrad = wg
+        csurf.blit(wg, (0, 0))
         aurora = self._aurora_surface(self.W, self.hero_rect.h)
         aw = aurora.get_width()
         xo = int((pygame.time.get_ticks() * 0.06) % (self.W + aw)) - aw
@@ -1820,10 +1971,14 @@ class ForgeApp:
             for arrow, up in ((top_arrow, True), (bottom_arrow, False)):
                 astate = "hover" if arrow.collidepoint(mouse) else "normal"
                 if astate == "hover":
-                    af = glass_face_surface(
-                        arrow.w, arrow.h, top=(250, 249, 247),
-                        bottom=(243, 242, 243), edge=(62, 146, 202),
-                        radius=2, glossy=False)
+                    af = pygame.Surface((arrow.w, arrow.h), pygame.SRCALPHA)
+                    for x in range(arrow.w):
+                        c = (234, 246, 253) \
+                            if x < arrow.w * 0.45 else (190, 230, 253)
+                        af.fill((*c, 255), (x, 0, 1, arrow.h))
+                    af.blit(win7_rim_surface(arrow.w, arrow.h,
+                                             (60, 127, 177), radius=2),
+                            (0, 0))
                     ac = (13, 13, 13)
                 else:
                     af = glass_face_surface(
