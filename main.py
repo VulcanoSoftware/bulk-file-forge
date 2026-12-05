@@ -1053,6 +1053,13 @@ class Dropdown:
             ov = button_face(w, h, "glass", "pressed").copy()
             ov.set_alpha(int(255 * max(0.0, min(1.0, self.press_t))))
             face.blit(ov, (0, 0))
+            # 7.css el-sd-a: inset 1px 1px 0 #0003, inset -1px 1px 0 #0001
+            sd = pygame.Surface((w, h), pygame.SRCALPHA)
+            sd.fill((0, 0, 0, 51), (1, 1, w - 2, 1))
+            sd.fill((0, 0, 0, 51), (1, 1, 1, h - 2))
+            sd.fill((0, 0, 0, 26), (w - 2, 1, 1, h - 2))
+            sd.set_alpha(int(255 * max(0.0, min(1.0, self.press_t))))
+            face.blit(sd, (0, 0))
         surf.blit(face, self.rect.topleft)
         text_surf = TextCache.render(self.value, 16, False, PAL["fg"])
         dink = TextCache.ink(self.value, 16, False)
@@ -1070,9 +1077,10 @@ class Dropdown:
         if t <= 0.02:
             return
         line_h = 30
-        list_h = min(len(self.options), 6) * line_h + 8
+        list_h = min(len(self.options), 6) * line_h + 2
+        # Real Win7: the popup sits flush against the open button.
         list_rect = pygame.Rect(
-            self.rect.x, self.rect.bottom + 2, self.width, list_h)
+            self.rect.x, self.rect.bottom - 1, self.width, list_h)
         # 7.css listbox: square white panel, 1px #c0c1cd border and a
         # subtle 4px offset drop shadow (4px 4px 3px -2px #999).
         shadow = pygame.Surface((self.width + 8, list_h + 8),
@@ -1105,8 +1113,8 @@ class Dropdown:
         surf.blit(panel, (list_rect.x, list_rect.y + int((1.0 - t) * -14)))
 
     def list_rect(self) -> pygame.Rect:
-        list_h = min(len(self.options), 6) * 30 + 8
-        return pygame.Rect(self.rect.x, self.rect.bottom + 2, self.width,
+        list_h = min(len(self.options), 6) * 30 + 2
+        return pygame.Rect(self.rect.x, self.rect.bottom - 1, self.width,
                            list_h)
 
     def handle(self, event, pos) -> bool:
@@ -1116,7 +1124,7 @@ class Dropdown:
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             if self.open:
                 if self.list_rect().collidepoint(pos):
-                    idx = (pos[1] - (self.list_rect().y + 4)) // 30
+                    idx = (pos[1] - (self.list_rect().y + 1)) // 30
                     if 0 <= idx < len(self.options):
                         old = self.value
                         self.index = idx
@@ -1916,14 +1924,40 @@ class ForgeApp:
         bar_y = track.y + int((track.h - bar_h) * self.scroll / max_scroll)
         return track, bar_y, bar_h, max_scroll, top_arrow, bottom_arrow
 
+    def _retarget_scroll(self, target: float):
+        """Start/extend a fixed-duration ease-out scroll tween (wheel,
+        scrollbar arrows and track clicks all glide smoothly)."""
+        self.scroll_target = max(0.0, target)
+        now = pygame.time.get_ticks()
+        self._tween_start = self.scroll
+        remaining = abs(self.scroll_target - self._tween_start)
+        self._tween_dur = max(140.0, min(340.0, remaining * 1.7))
+        self._tween_t0 = now
+        self._tween_t1 = now + self._tween_dur
+
     def _animate_scroll(self, dt: float):
         max_scroll = max(0, self.content_h + 24 - self.H)
         self.scroll_target = max(0.0, min(self.scroll_target, max_scroll))
-        diff = self.scroll_target - self.scroll
-        if abs(diff) < 0.6:
-            self.scroll = self.scroll_target
+        now = pygame.time.get_ticks()
+        t1 = getattr(self, "_tween_t1", None)
+        if t1 is not None and now < t1:
+            # cubic ease-out over the whole distance: constant energy,
+            # gentle stop - no fast-then-crawl stutter.
+            f = (now - self._tween_t0) / max(1.0, self._tween_dur)
+            e = 1.0 - (1.0 - f) ** 3
+            self.scroll = self._tween_start + \
+                (self.scroll_target - self._tween_start) * e
+        elif abs(self.scroll_target - self.scroll) > 0.1:
+            # catch-up path (resize, programmatic changes, drag end)
+            diff = self.scroll_target - self.scroll
+            self.scroll += diff * min(1.0, dt * 10.0)
+            if abs(self.scroll_target - self.scroll) < 0.1:
+                self.scroll = self.scroll_target
+                self._tween_t1 = None
         else:
-            self.scroll += diff * min(1.0, dt * 12.0)
+            self.scroll = self.scroll_target
+            self._tween_t1 = None
+        self.scroll = max(0.0, min(self.scroll, max_scroll))
 
     def _button_glow(self, size):
         """Soft cyan pulsing glow ring (Windows 7 default-button
@@ -2317,11 +2351,10 @@ class ForgeApp:
             if geo is not None and event.pos[0] >= self.W - 17:
                 track, bar_y, bar_h, max_scroll, top_arrow, bottom_arrow = geo
                 if top_arrow.collidepoint(event.pos):
-                    self.scroll_target = max(0.0, self.scroll_target - 140)
+                    self._retarget_scroll(self.scroll_target - 140)
                     return
                 if bottom_arrow.collidepoint(event.pos):
-                    self.scroll_target = min(max_scroll,
-                                             self.scroll_target + 140)
+                    self._retarget_scroll(self.scroll_target + 140)
                     return
                 if track.y <= event.pos[1] <= track.bottom:
                     if bar_y <= event.pos[1] <= bar_y + bar_h:
@@ -2330,13 +2363,11 @@ class ForgeApp:
                     else:
                         page = max(120.0, self.H - 140.0)
                         if event.pos[1] < bar_y:
-                            self.scroll_target = max(0.0,
-                                                     self.scroll_target
-                                                     - page)
+                            self._retarget_scroll(self.scroll_target
+                                                  - page)
                         else:
-                            self.scroll_target = min(max_scroll,
-                                                     self.scroll_target
-                                                     + page)
+                            self._retarget_scroll(self.scroll_target
+                                                  + page)
                     return
 
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
@@ -2369,9 +2400,7 @@ class ForgeApp:
 
         if event.type == pygame.MOUSEWHEEL:
             if not any(dd.open for dd in dds):
-                max_scroll = max(0, self.content_h + 24 - self.H)
-                self.scroll_target = max(
-                    0.0, min(max_scroll, self.scroll_target - event.y * 90))
+                self._retarget_scroll(self.scroll_target - event.y * 90)
             return
 
         for widget in (self.entry_dir, self.entry_count, self.entry_fixed,
