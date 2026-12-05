@@ -54,35 +54,35 @@ PRESET_EXTENSIONS = (
 )
 
 PAL = {
-    "bg_top": (245, 246, 248),
-    "bg_bottom": (237, 239, 242),
+    "bg_top": (128, 186, 228),
+    "bg_bottom": (216, 237, 250),
     "card": (255, 255, 255),
     "card_top": (255, 255, 255),
-    "card_bottom": (253, 254, 255),
-    "border": (216, 222, 229),
+    "card_bottom": (229, 241, 250),
+    "border": (150, 184, 214),
     "edge_hi": (255, 255, 255),
-    "edge_lo": (204, 210, 218),
-    "fg": (33, 39, 47),
-    "fg_soft": (110, 119, 130),
-    "cyan": (37, 99, 235),
-    "cyan_dark": (29, 78, 216),
-    "emerald": (22, 163, 74),
-    "emerald_dark": (21, 128, 61),
-    "danger": (220, 60, 50),
-    "danger_dark": (185, 40, 34),
+    "edge_lo": (160, 195, 225),
+    "fg": (28, 44, 66),
+    "fg_soft": (88, 110, 134),
+    "cyan": (34, 116, 205),
+    "cyan_dark": (22, 88, 168),
+    "emerald": (34, 160, 74),
+    "emerald_dark": (24, 122, 58),
+    "danger": (214, 62, 50),
+    "danger_dark": (172, 40, 32),
     "input_bg": (255, 255, 255),
-    "input_border": (206, 212, 220),
+    "input_border": (162, 192, 220),
     "glass_top": (255, 255, 255),
-    "glass_bottom": (247, 249, 251),
-    "band_top": (245, 246, 248),
-    "band_bottom": (237, 239, 242),
-    "title_dark": (24, 29, 36),
-    "accent_stripe": (37, 99, 235),
-    "progress_track": (232, 236, 241),
-    "progress_fill_a": (40, 170, 80),
-    "progress_fill_b": (26, 140, 64),
+    "glass_bottom": (222, 238, 250),
+    "band_top": (250, 253, 255),
+    "band_bottom": (198, 226, 246),
+    "title_dark": (16, 38, 64),
+    "accent_stripe": (34, 116, 205),
+    "progress_track": (226, 238, 248),
+    "progress_fill_a": (70, 180, 90),
+    "progress_fill_b": (24, 130, 60),
     "progress_fill_gloss": (255, 255, 255),
-    "shadow": (95, 104, 118),
+    "shadow": (40, 80, 120),
 }
 
 SS = 2  # supersampling factor for anti-aliased glass surfaces
@@ -151,23 +151,36 @@ def glass_face_surface(
     glossy: bool = True,
     shadow: int = 0,
 ) -> pygame.Surface:
-    """Ultra-simple flat face: solid fill plus a 1px rounded border.
-    The signature is kept for compatibility; top/bottom are mixed into
-    one color and glossy/shadow are ignored on purpose."""
+    """Aero glass face: vertical gradient clipped to a rounded rect,
+    a glossy white highlight in the top half and a 1px edge.
+    The signature is kept for compatibility; shadow is ignored."""
     top = tuple(top)
     bottom = tuple(bottom)
     edge = tuple(edge)
-    key = ("flat", w, h, top, bottom, edge, radius)
+    key = ("aero", w, h, top, bottom, edge, radius, glossy)
     hit = _FACE_CACHE.get(key)
     if hit is not None:
         return hit
     surf = pygame.Surface((max(1, w), max(1, h)), pygame.SRCALPHA)
-    base = mix(top, bottom, 0.5)
-    pygame.draw.rect(surf, (*base, 255), (0, 0, w, h),
-                     border_radius=max(0, radius))
-    if radius:
+    rad = max(0, radius)
+    gh = max(2, int(h * 0.46)) if (glossy and h >= 8) else 0
+    for y in range(h):
+        t = y / max(1, h - 1)
+        c = mix(top, bottom, t)
+        if y < gh:
+            s = 0.40 * (1.0 - y / max(1, gh)) ** 1.4
+            c = mix(c, (255, 255, 255), s)
+        elif y == gh and gh:
+            c = mix(c, (255, 255, 255), 0.14)
+        if y == 1 and gh:
+            c = mix(c, (255, 255, 255), 0.55)
+        i_left, i_right = row_insets(y, h, w, rad)
+        span = w - i_left - i_right
+        if span > 0:
+            surf.fill((*c, 255), (i_left, y, span, 1))
+    if rad:
         pygame.draw.rect(surf, (*edge, 255), (0, 0, w, h), 1,
-                         border_radius=max(0, radius))
+                         border_radius=rad)
     return _cache_face(key, surf)
 
 
@@ -186,23 +199,38 @@ def card_face_surface(w: int, h: int, radius: int = 12) -> pygame.Surface:
 
 
 def bg_gradient_surface(w: int, h: int) -> pygame.Surface:
-    """Ultra-simple flat background: one solid neutral color."""
+    """Aero background: soft sky-blue vertical gradient with a wide
+    white light glow across the upper part of the window."""
     surf = pygame.Surface((w, h))
-    surf.fill(mix(hexc(PAL["bg_top"]), hexc(PAL["bg_bottom"]), 0.5))
+    top = hexc(PAL["bg_top"])
+    bottom = hexc(PAL["bg_bottom"])
+    for y in range(h):
+        surf.fill(mix(top, bottom, y / max(1, h - 1)), (0, y, w, 1))
+    gw, gh = max(2, w // 4), max(2, h // 4)
+    glow = pygame.Surface((gw, gh), pygame.SRCALPHA)
+    rect = pygame.Rect(-gw // 6, -gh // 2, int(gw * 1.35), int(gh * 0.95))
+    pygame.draw.ellipse(glow, (255, 255, 255, 60), rect)
+    glow = pygame.transform.smoothscale(glow, (w, h))
+    surf.blit(glow, (0, 0))
     return surf
 
 
 
 def input_face(w: int, h: int, edge) -> pygame.Surface:
-    """Ultra-simple input face: solid white fill plus a 1px border."""
+    """Aero input face: subtle white-to-ice-blue gradient plus 1px edge."""
     key = ("input", w, h, tuple(edge))
     hit = _FACE_CACHE.get(key)
     if hit is not None:
         return hit
     surf = pygame.Surface((max(1, w), max(1, h)), pygame.SRCALPHA)
-    pygame.draw.rect(surf, (255, 255, 255, 255), (0, 0, w, h),
-                     border_radius=3)
-    pygame.draw.rect(surf, (*edge, 255), (0, 0, w, h), 1, border_radius=3)
+    rad = 3
+    for y in range(h):
+        c = mix((255, 255, 255), (236, 245, 252), y / max(1, h - 1))
+        i_left, i_right = row_insets(y, h, w, rad)
+        span = w - i_left - i_right
+        if span > 0:
+            surf.fill((*c, 255), (i_left, y, span, 1))
+    pygame.draw.rect(surf, (*edge, 255), (0, 0, w, h), 1, border_radius=rad)
     return _cache_face(key, surf)
 
 
@@ -258,19 +286,18 @@ def checkbox_face(w: int, h: int, state: str):
     if hit is not None:
         return hit
     if state == "checked":
-        fill = hexc(PAL["emerald"])
-        edge = hexc(PAL["emerald_dark"])
+        face = glass_face_surface(
+            w, h, top=(112, 178, 236), bottom=(30, 108, 192),
+            edge=(20, 80, 152), radius=5, glossy=True)
     elif state == "hover":
-        fill, edge = (243, 246, 250), (168, 178, 190)
+        face = glass_face_surface(
+            w, h, top=(252, 254, 255), bottom=(226, 239, 250),
+            edge=(148, 178, 208), radius=5, glossy=True)
     else:
-        fill, edge = (255, 255, 255), hexc(PAL["input_border"])
-    ss = 4
-    big = pygame.Surface((w * ss, h * ss), pygame.SRCALPHA)
-    pygame.draw.rect(big, (*fill, 255), (0, 0, w * ss, h * ss),
-                     border_radius=5 * ss)
-    pygame.draw.rect(big, (*edge, 255), (0, 0, w * ss, h * ss),
-                     max(1, ss - 2), border_radius=5 * ss)
-    return _cache_face(key, pygame.transform.smoothscale(big, (w, h)))
+        face = glass_face_surface(
+            w, h, top=(255, 255, 255), bottom=(245, 251, 255),
+            edge=(172, 192, 212), radius=5, glossy=True)
+    return _cache_face(key, face)
 
 
 def _asset_path(name: str) -> str:
@@ -428,6 +455,24 @@ def wrap_text(text: str, size: int, max_w: int, bold=False) -> list:
     return lines or [""]
 
 
+_HALO_CACHE: dict = {}
+
+
+def title_halo(text: str, size: int, bold: bool, alpha: int = 120):
+    """Pre-blurred white glow rendered behind the hero title."""
+    key = (text, size, bold, alpha)
+    hit = _HALO_CACHE.get(key)
+    if hit is not None:
+        return hit
+    ts = TextCache.render(text, size, bold, (255, 255, 255))
+    small = pygame.transform.smoothscale(
+        ts, (max(1, ts.get_width() // 4), max(1, ts.get_height() // 4)))
+    halo = pygame.transform.smoothscale(small, ts.get_size())
+    halo.set_alpha(alpha)
+    _HALO_CACHE[key] = halo
+    return halo
+
+
 # --------------------------------------------------------------------------- #
 # Widgets                                                                      #
 # --------------------------------------------------------------------------- #
@@ -448,8 +493,8 @@ def button_face(w: int, h: int, kind: str, state: str) -> pygame.Surface:
             edge = (204, 210, 218)
     elif state == "hover":
         if kind == "glass":
-            top, bottom = (247, 249, 252), (238, 242, 247)
-            edge = (176, 186, 198)
+            top, bottom = (244, 250, 255), (210, 231, 250)
+            edge = (110, 158, 208)
         else:
             top = mix(base["top"], (255, 255, 255), 0.12)
             bottom = mix(base["bottom"], (255, 255, 255), 0.08)
@@ -467,12 +512,12 @@ def button_face(w: int, h: int, kind: str, state: str) -> pygame.Surface:
 
 class GlassButton:
     kinds = {
-        "glass": {"top": (255, 255, 255), "bottom": (246, 248, 251),
-                  "edge": (206, 212, 220), "text": (33, 39, 47)},
-        "green": {"top": (30, 158, 72), "bottom": (24, 132, 60),
-                  "edge": (20, 106, 50), "text": (255, 255, 255)},
-        "red": {"top": (222, 66, 56), "bottom": (192, 48, 40),
-                "edge": (158, 38, 32), "text": (255, 255, 255)},
+        "glass": {"top": (253, 255, 255), "bottom": (219, 236, 250),
+                  "edge": (146, 178, 208), "text": (28, 44, 66)},
+        "green": {"top": (92, 184, 100), "bottom": (40, 142, 66),
+                  "edge": (24, 104, 46), "text": (255, 255, 255)},
+        "red": {"top": (232, 112, 98), "bottom": (198, 54, 46),
+                "edge": (150, 36, 30), "text": (255, 255, 255)},
     }
 
     def __init__(self, app, label, size=(160, 34), kind="glass",
@@ -512,7 +557,7 @@ class GlassButton:
 
     def text_color(self) -> tuple:
         if not self.enabled:
-            return (150, 162, 174)
+            return (118, 138, 158)
         return self.kinds[self.kind]["text"]
 
     def draw(self, surf):
@@ -827,7 +872,7 @@ class ProgressBar:
             surf = pygame.Surface((sw, sh), pygame.SRCALPHA)
             for y in range(sh):
                 t = y / max(1, sh - 1)
-                c = (233, 237, 243)
+                c = mix((255, 255, 255), hexc(PAL["progress_track"]), t)
                 i_left, i_right = row_insets(y, sh, sw, rr)
                 span = sw - i_left - i_right
                 if span > 0:
@@ -851,12 +896,18 @@ class ProgressBar:
         sw, sh = max(2, fw * SS), max(2, fh * SS)
         rr = 4 * SS
         fill = pygame.Surface((sw, sh), pygame.SRCALPHA)
-        fill_c = hexc(PAL["progress_fill_b"])
+        fill_a = hexc(PAL["progress_fill_a"])
+        fill_b = hexc(PAL["progress_fill_b"])
+        gh = max(2, int(sh * 0.45)) if sh >= 8 else 0
         for y in range(sh):
+            c = mix(fill_a, fill_b, y / max(1, sh - 1))
+            if y < gh:
+                c = mix(c, (255, 255, 255),
+                        0.38 * (1.0 - y / max(1, gh)) ** 1.4)
             i_left, i_right = row_insets(y, sh, sw, rr)
             span = sw - i_left - i_right
             if span > 0:
-                fill.fill((*fill_c, 255), (i_left, y, span, 1))
+                fill.fill((*c, 255), (i_left, y, span, 1))
         fill = pygame.transform.smoothscale(fill, (fw, fh))
         self._fills[key] = fill
         if len(self._fills) > 48:
@@ -926,8 +977,12 @@ class Modal:
         dim.fill((24, 44, 66, 90))
         surf.blit(dim, (0, 0))
         panel = self.panel
+        shadow = pygame.Surface((panel.w + 24, panel.h + 24), pygame.SRCALPHA)
+        pygame.draw.rect(shadow, (16, 44, 80, 80),
+                         (12, 10, panel.w, panel.h + 8), border_radius=18)
+        surf.blit(shadow, (panel.x - 12, panel.y - 10))
         face = glass_face_surface(panel.w, panel.h, top=(255, 255, 255),
-                                  bottom=(247, 249, 252), edge=PAL["border"],
+                                  bottom=(224, 239, 250), edge=PAL["border"],
                                   radius=12, glossy=True, shadow=8)
         surf.blit(face, panel.topleft)
         tx = panel.x + 24
@@ -981,8 +1036,12 @@ class FolderBrowser:
         panel = pygame.Rect(0, 0, 640, 520)
         panel.center = (w // 2, h // 2)
         self.panel = panel
+        shadow = pygame.Surface((panel.w + 24, panel.h + 24), pygame.SRCALPHA)
+        pygame.draw.rect(shadow, (16, 44, 80, 80),
+                         (12, 10, panel.w, panel.h + 8), border_radius=18)
+        surf.blit(shadow, (panel.x - 12, panel.y - 10))
         face = glass_face_surface(panel.w, panel.h, top=(255, 255, 255),
-                                  bottom=(247, 249, 252), edge=PAL["border"],
+                                  bottom=(224, 239, 250), edge=PAL["border"],
                                   radius=12, glossy=True, shadow=8)
         surf.blit(face, panel.topleft)
         ts = TextCache.render("Choose a folder", 22, True, PAL["title_dark"])
@@ -1452,6 +1511,14 @@ class ForgeApp:
 
         csurf = self._content_surface()
 
+        band = glass_face_surface(
+            self.W, self.hero_rect.h, top=PAL["band_top"],
+            bottom=PAL["band_bottom"], edge=PAL["border"], radius=0,
+            glossy=True)
+        csurf.blit(band, (0, 0))
+
+        csurf.blit(title_halo("Bulk File Forge", 33, True),
+                   (self.title_pos[0] - 3, self.title_pos[1] - 2))
         tt = TextCache.render("Bulk File Forge", 33, True,
                               PAL["title_dark"])
         csurf.blit(tt, self.title_pos)
@@ -1520,12 +1587,19 @@ class ForgeApp:
             active = self._scroll_drag or \
                 track.inflate(12, 0).collidepoint(pygame.mouse.get_pos())
             pygame.draw.rect(
-                surf, with_alpha(hexc(PAL["border"]), 110),
+                surf, with_alpha((255, 255, 255), 100),
                 track, border_radius=4)
-            pygame.draw.rect(
-                surf, with_alpha(hexc(PAL["fg_soft"]),
-                                 210 if active else 150),
-                (track.x, bar_y, track.w, bar_h), border_radius=4)
+            if active:
+                thumb = glass_face_surface(
+                    track.w, bar_h, top=(250, 254, 255),
+                    bottom=(190, 218, 242), edge=(110, 155, 205),
+                    radius=4, glossy=True)
+            else:
+                thumb = glass_face_surface(
+                    track.w, bar_h, top=(244, 250, 255),
+                    bottom=(168, 205, 235), edge=(116, 156, 198),
+                    radius=4, glossy=True)
+            surf.blit(thumb, (track.x, bar_y))
 
         if self.browser is not None:
             self.browser.draw(surf)
@@ -1599,7 +1673,7 @@ class ForgeApp:
         for (key, rect), (kpi_key, caption, value) in zip(
                 self.kpi_rects, kpis):
             tile = glass_face_surface(
-                rect.w, rect.h, top=(255, 255, 255), bottom=(246, 249, 252),
+                rect.w, rect.h, top=(255, 255, 255), bottom=(230, 242, 250),
                 edge=PAL["border"], radius=8, glossy=True, shadow=0)
             surf.blit(tile, rect.topleft)
             if rect.w >= 128:
