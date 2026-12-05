@@ -332,6 +332,71 @@ def aa_arrow_surface(color):
     return _cache_face(key, surf)
 
 
+def radio_face(size: int, state: str):
+    """Windows 7 radio well (7.css): light circle with the theme's
+    inset shadows; hover tints the border sky blue."""
+    key = ("radio", size, state)
+    hit = _FACE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    if state == "hover":
+        bg, edge = (233, 247, 254), (60, 127, 177)
+        inner, tl = (222, 249, 250), (121, 198, 249)
+        br, soft = (198, 233, 252), (177, 223, 253)
+    else:
+        bg, edge = (246, 246, 246), (142, 143, 143)
+        inner, tl = (244, 244, 244), (174, 174, 174)
+        br, soft = (221, 221, 221), (204, 204, 204)
+    ss = 4
+    big = pygame.Surface((size * ss, size * ss), pygame.SRCALPHA)
+    c = size * ss // 2
+    r = size * ss // 2 - ss
+    pygame.draw.circle(big, (*bg, 255), (c, c), r)
+    pygame.draw.circle(big, (*soft, 110), (c, c), r - 2 * ss, 2 * ss)
+    pygame.draw.circle(big, (*inner, 255), (c, c), r - ss, ss)
+    pygame.draw.arc(big, (*tl, 255),
+                    (ss, ss, size * ss - 2 * ss, size * ss - 2 * ss),
+                    0.6, 2.6, ss)
+    pygame.draw.arc(big, (*br, 255),
+                    (ss, ss, size * ss - 2 * ss, size * ss - 2 * ss),
+                    3.7, 5.7, ss)
+    pygame.draw.circle(big, (*edge, 255), (c, c), r, ss)
+    face = pygame.transform.smoothscale(big, (size, size))
+    return _cache_face(key, face)
+
+
+def radio_dot_surface(size: int):
+    """The checked radio dot: #7cd3eb center with #27506d rim."""
+    key = ("radiodot", size)
+    hit = _FACE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    ss = 4
+    big = pygame.Surface((size * ss, size * ss), pygame.SRCALPHA)
+    c = size * ss // 2
+    r = size * ss // 2 - ss
+    pygame.draw.circle(big, (39, 80, 109, 255), (c, c), r)
+    pygame.draw.circle(big, (124, 211, 235, 255), (c, c),
+                       max(2 * ss, r - ss))
+    pygame.draw.circle(big, (22, 99, 143, 255), (c - ss, c + ss),
+                       max(ss, r - 3 * ss), ss)
+    face = pygame.transform.smoothscale(big, (size, size))
+    return _cache_face(key, face)
+
+
+def dropdown_arrow_surface(color):
+    """The stepped pixel arrow of the Windows 7 dropdown (7.css svg)."""
+    key = ("ddarrow", tuple(color))
+    hit = _FACE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    surf = pygame.Surface((7, 4), pygame.SRCALPHA)
+    for y, ww in enumerate((7, 5, 3, 1)):
+        x0 = (7 - ww) // 2
+        surf.fill((*color, 255), (x0, y, ww, 1))
+    return _cache_face(key, surf)
+
+
 def scroll_arrow_surface(up: bool, color):
     key = ("sbarrow", up, tuple(color))
     hit = _FACE_CACHE.get(key)
@@ -743,29 +808,32 @@ class GlassButton:
         if not self.visible:
             return
         w, h = self.rect.size
-        if not self.enabled:
-            state = "disabled"
-        elif self.pressed:
-            state = "pressed"
-        elif self.hover:
-            state = "hover"
-        else:
-            state = "normal"
-        target = 1.0 if state == "hover" else 0.0
-        prev_t = getattr(self, "anim_t", 0.0)
-        rate = 14.0 if target > prev_t else 3.5
-        self.anim_t = prev_t + \
-            (target - prev_t) * \
-            min(1.0, self.app.dt * rate)
-        if state == "hover" and self.anim_t < 0.98:
-            base = self.face(w, h, "normal")
-            hf = self.face(w, h, "hover").copy()
-            hf.set_alpha(int(255 * max(0.0, self.anim_t)))
-            base.blit(hf, (0, 0))
-            face = base
-        else:
-            face = self.face(w, h, state)
-        shadow_off = 1 if state == "pressed" else 0
+        # 7.css layering: base background, hover overlay (::before) and
+        # pressed overlay (::after), each with its own opacity fade
+        # (0.3s in, 1s linear out for hover).
+        htarget = 1.0 if (self.hover and self.enabled) else 0.0
+        prev = getattr(self, "hover_t", 0.0)
+        hrate = 14.0 if htarget > prev else 3.5
+        self.hover_t = prev + (htarget - prev) * \
+            min(1.0, self.app.dt * hrate)
+        ptarget = 1.0 if (self.pressed and self.enabled) else 0.0
+        pprev = getattr(self, "press_t", 0.0)
+        prate = 18.0 if ptarget > pprev else 12.0
+        self.press_t = pprev + (ptarget - pprev) * \
+            min(1.0, self.app.dt * prate)
+        face = self.face(w, h, "disabled" if not self.enabled else "normal")
+        if self.enabled:
+            # work on a copy: the cached face must never be mutated
+            face = face.copy()
+            if self.hover_t > 0.02:
+                ov = self.face(w, h, "hover").copy()
+                ov.set_alpha(int(255 * max(0.0, min(1.0, self.hover_t))))
+                face.blit(ov, (0, 0))
+            if self.press_t > 0.02:
+                ov = self.face(w, h, "pressed").copy()
+                ov.set_alpha(int(255 * max(0.0, min(1.0, self.press_t))))
+                face.blit(ov, (0, 0))
+        shadow_off = 1 if (self.pressed and self.enabled) else 0
         surf.blit(face, (self.rect.x, self.rect.y + shadow_off))
         icon = self.icon if (self.icon is not None and self.enabled) \
             else None
@@ -812,20 +880,44 @@ class TextEntry:
         self.numeric = numeric
         self.rect = pygame.Rect(0, 0, width, self.height)
         self.focused = False
+        self.hover = False
+        self.hover_t = 0.0
         self.caret = len(value)
         self.blink = 0.0
 
-    def face(self, w: int, h: int) -> pygame.Surface:
+    NORMAL_SIDES = ((171, 173, 179), (219, 223, 230),
+                    (227, 233, 239), (226, 227, 234))
+    HOVER_SIDES = ((87, 148, 191), (183, 213, 234),
+                   (199, 226, 241), (197, 218, 237))
+    FOCUS_SIDES = ((61, 123, 173), (164, 201, 227),
+                   (183, 217, 237), (181, 207, 231))
+
+    def current_sides(self):
         if self.focused:
-            sides = ((61, 123, 173), (164, 201, 227),
-                     (183, 217, 237), (181, 207, 231))
-        else:
-            sides = ((171, 173, 179), (219, 223, 230),
-                     (227, 233, 239), (226, 227, 234))
-        return input_face(w, h, sides)
+            return self.FOCUS_SIDES
+        # 7.css: border-color fades to the hover tint (0.3s in, 0.5s out)
+        t = getattr(self, "hover_t", 0.0)
+        t = round(max(0.0, min(1.0, t)) * 8) / 8
+        if t <= 0.0:
+            return self.NORMAL_SIDES
+        if t >= 1.0:
+            return self.HOVER_SIDES
+        return tuple(tuple(int(round(a[c] + (b[c] - a[c]) * t))
+                           for c in range(3))
+                     for a, b in zip(self.NORMAL_SIDES, self.HOVER_SIDES))
+
+    def _update_hover(self):
+        target = 1.0 if (self.hover and not self.focused) else 0.0
+        prev = getattr(self, "hover_t", 0.0)
+        rate = 6.7 if target > prev else 2.0
+        self.hover_t = prev + (target - prev) * min(1.0, self.app.dt * rate)
+
+    def face(self, w: int, h: int) -> pygame.Surface:
+        return input_face(w, h, self.current_sides())
 
     def draw(self, surf):
         w, h = self.rect.size
+        self._update_hover()
         surf.blit(self.face(w, h), self.rect.topleft)
         text_surf = TextCache.render(self.value, 17, False, PAL["fg"])
         max_text_w = w - 16
@@ -848,6 +940,9 @@ class TextEntry:
                 )
 
     def handle(self, event, pos) -> bool:
+        if event.type == pygame.MOUSEMOTION:
+            self.hover = self.rect.collidepoint(pos)
+            return False
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             self.focused = self.rect.collidepoint(pos)
             return self.focused
@@ -907,6 +1002,9 @@ class Dropdown:
         self.rect = pygame.Rect(0, 0, width, self.height)
         self.open = False
         self.open_t = 0.0
+        self.hover = False
+        self.hover_t = 0.0
+        self.press_t = 0.0
 
     @property
     def value(self) -> str:
@@ -919,18 +1017,40 @@ class Dropdown:
                 self.on_change(value)
 
     def face(self, w: int, h: int) -> pygame.Surface:
-        return input_face(w, h, ((171, 173, 179), (219, 223, 230),
-                                 (227, 233, 239), (226, 227, 234)))
+        # 7.css: a select uses the same element gradient as buttons
+        return button_face(w, h, "glass", "normal")
+
+    def _update_face_t(self):
+        htarget = 1.0 if self.hover else 0.0
+        prev = getattr(self, "hover_t", 0.0)
+        hrate = 14.0 if htarget > prev else 3.5
+        self.hover_t = prev + (htarget - prev) * \
+            min(1.0, self.app.dt * hrate)
+        ptarget = 1.0 if self.open else 0.0
+        pprev = getattr(self, "press_t", 0.0)
+        prate = 18.0 if ptarget > pprev else 12.0
+        self.press_t = pprev + (ptarget - pprev) * \
+            min(1.0, self.app.dt * prate)
 
     def draw(self, surf):
         w, h = self.rect.size
-        surf.blit(self.face(w, h), self.rect.topleft)
+        self._update_face_t()
+        face = self.face(w, h).copy()
+        if self.hover_t > 0.02:
+            ov = button_face(w, h, "glass", "hover").copy()
+            ov.set_alpha(int(255 * max(0.0, min(1.0, self.hover_t))))
+            face.blit(ov, (0, 0))
+        if self.press_t > 0.02:
+            ov = button_face(w, h, "glass", "pressed").copy()
+            ov.set_alpha(int(255 * max(0.0, min(1.0, self.press_t))))
+            face.blit(ov, (0, 0))
+        surf.blit(face, self.rect.topleft)
         text_surf = TextCache.render(self.value, 16, False, PAL["fg"])
         dink = TextCache.ink(self.value, 16, False)
         ty = self.rect.centery - dink.h // 2 - dink.y
         surf.blit(text_surf, (self.rect.x + 10, ty))
-        surf.blit(aa_arrow_surface(hexc(PAL["fg_soft"])),
-                  (self.rect.right - 23, self.rect.centery - 4))
+        surf.blit(dropdown_arrow_surface((0, 0, 0)),
+                  (self.rect.right - 17, self.rect.centery - 2))
 
     def draw_list(self, surf):
         target = 1.0 if self.open else 0.0
@@ -976,6 +1096,9 @@ class Dropdown:
                            list_h)
 
     def handle(self, event, pos) -> bool:
+        if event.type == pygame.MOUSEMOTION:
+            self.hover = self.rect.collidepoint(pos)
+            return False
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             if self.open:
                 if self.list_rect().collidepoint(pos):
@@ -1004,29 +1127,26 @@ class Checkbox:
 
     def draw(self, surf):
         box = pygame.Rect(self.rect.x, self.rect.y, 20, 20)
-        state = "hover" if self.hover else "normal"
-        target = 1.0 if self.checked else 0.0
-        self.check_t = getattr(self, "check_t", target) + \
-            (target - getattr(self, "check_t", target)) * \
-            min(1.0, self.app.dt * 12.0)
-        ct = getattr(self, "check_t", target)
-        surf.blit(checkbox_face(box.w, box.h, state), box.topleft)
-        if ct > 0.02:
-            mark = checkbox_face(box.w, box.h, state)
-            chk = aa_check_surface(box.w, box.h, (74, 95, 151))
-            if ct < 0.98:
-                mark = mark.copy()
-                mark.set_alpha(int(255 * ct))
-                scale = 0.55 + 0.45 * ct
-                sw = max(2, int(box.w * scale))
-                sh = max(2, int(box.h * scale))
-                chk = pygame.transform.smoothscale(chk, (sw, sh))
-                off = (box.w - sw) // 2
-                surf.blit(mark, box.topleft)
-                surf.blit(chk, (box.x + off, box.y + off))
-            else:
-                surf.blit(mark, box.topleft)
-                surf.blit(chk, box.topleft)
+        # 7.css: the box tint fades over 0.4s, the check mark itself
+        # appears instantly (no transition on ::after)
+        target = 1.0 if self.hover else 0.0
+        prev = getattr(self, "hover_t", 0.0)
+        rate = 5.0 if target > prev else 2.5
+        self.hover_t = prev + (target - prev) * min(1.0, self.app.dt * rate)
+        tq = round(max(0.0, min(1.0, self.hover_t)) * 8) / 8
+        if tq <= 0.0:
+            face = checkbox_face(box.w, box.h, "normal")
+        elif tq >= 1.0:
+            face = checkbox_face(box.w, box.h, "hover")
+        else:
+            face = checkbox_face(box.w, box.h, "normal").copy()
+            ov = checkbox_face(box.w, box.h, "hover").copy()
+            ov.set_alpha(int(255 * tq))
+            face.blit(ov, (0, 0))
+        surf.blit(face, box.topleft)
+        if self.checked:
+            surf.blit(aa_check_surface(box.w, box.h, (74, 95, 151)),
+                      box.topleft)
         ts = TextCache.render(self.label, 17, False, PAL["fg"])
         cink = TextCache.ink(self.label, 17, False)
         surf.blit(ts, (box.right + 8, box.centery - cink.h // 2 - cink.y))
@@ -1052,22 +1172,28 @@ class TogglePill:
         self.hover = False
 
     def draw(self, surf):
-        state = "pressed" if self.checked else (
-            "hover" if self.hover else "normal")
+        # 7.css element model: hover overlay fades in fast, out slow;
+        # the checked green face crossfades on top.
+        htarget = 1.0 if self.hover else 0.0
+        prev = getattr(self, "hover_t", 0.0)
+        hrate = 14.0 if htarget > prev else 3.5
+        self.hover_t = prev + (htarget - prev) * \
+            min(1.0, self.app.dt * hrate)
         target = 1.0 if self.checked else 0.0
-        self.anim_t = getattr(self, "anim_t", target) + \
-            (target - getattr(self, "anim_t", target)) * \
-            min(1.0, self.app.dt * 12.0)
+        prev = getattr(self, "anim_t", target)
+        trate = 14.0 if target > prev else 4.0
+        self.anim_t = prev + (target - prev) * \
+            min(1.0, self.app.dt * trate)
         t = getattr(self, "anim_t", target)
-        if t >= 0.98:
-            face = button_face(*self.rect.size, "green", "pressed")
-        elif t > 0.02:
-            face = button_face(*self.rect.size, "glass", state).copy()
+        face = button_face(*self.rect.size, "glass", "normal").copy()
+        if self.hover_t > 0.02:
+            ov = button_face(*self.rect.size, "glass", "hover").copy()
+            ov.set_alpha(int(255 * max(0.0, min(1.0, self.hover_t))))
+            face.blit(ov, (0, 0))
+        if t > 0.02:
             gf = button_face(*self.rect.size, "green", "pressed").copy()
-            gf.set_alpha(int(255 * t))
+            gf.set_alpha(int(255 * max(0.0, min(1.0, t))))
             face.blit(gf, (0, 0))
-        else:
-            face = button_face(*self.rect.size, "glass", state)
         surf.blit(face, self.rect.topleft)
         color = (255, 255, 255) if self.checked else PAL["fg_soft"]
         ts = TextCache.render(self.label, 16, self.checked, color)
@@ -2004,15 +2130,38 @@ class ForgeApp:
         pygame.display.flip()
 
     def _draw_radios(self, surf):
-        for rect, label, selected in (
-            (self.radio_fixed_pos, "Fixed size", self.size_mode == "fixed"),
+        mouse = pygame.mouse.get_pos()
+        mouse = (mouse[0], mouse[1] + self.scroll)
+        for idx, (rect, label, selected) in enumerate((
+            (self.radio_fixed_pos, "Fixed size",
+             self.size_mode == "fixed"),
             (self.radio_random_pos, "Random range",
              self.size_mode == "range"),
-        ):
-            face = aa_circle_face(
-                20, hexc(PAL["input_border"]), (255, 255, 255),
-                hexc(PAL["cyan"]) if selected else None)
-            surf.blit(face, (rect.centerx - 10, rect.centery - 10))
+        )):
+            # 7.css: the radio tint fades over 0.4s
+            attr = "radio_t_%d" % idx
+            target = 1.0 if rect.collidepoint(mouse) else 0.0
+            prev = getattr(self, attr, 0.0)
+            rate = 5.0 if target > prev else 2.5
+            t = prev + (target - prev) * min(1.0, self.dt * rate)
+            setattr(self, attr, t)
+            tq = round(max(0.0, min(1.0, t)) * 8) / 8
+            if tq <= 0.0:
+                face = radio_face(rect.w, "normal")
+            elif tq >= 1.0:
+                face = radio_face(rect.w, "hover")
+            else:
+                face = radio_face(rect.w, "normal").copy()
+                ov = radio_face(rect.w, "hover").copy()
+                ov.set_alpha(int(255 * tq))
+                face.blit(ov, (0, 0))
+            surf.blit(face, (rect.centerx - rect.w // 2,
+                             rect.centery - rect.h // 2))
+            if selected:
+                d = max(10, int(rect.w * 0.6))
+                dot = radio_dot_surface(d)
+                surf.blit(dot, (rect.centerx - d // 2,
+                                rect.centery - d // 2))
             ts = TextCache.render(label, 16, True, PAL["fg"])
             rink = TextCache.ink(label, 16, True)
             surf.blit(ts, (rect.right + 8,
