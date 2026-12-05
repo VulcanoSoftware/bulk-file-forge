@@ -437,16 +437,26 @@ def win7_scroll_thumb(w: int, h: int, state: str) -> pygame.Surface:
         return hit
     w, h = max(3, w), max(3, h)
     surf = pygame.Surface((w, h), pygame.SRCALPHA)
-    if state == "hot":
-        border = (124, 129, 131)
-        left, right = (128, 132, 136), (219, 217, 219)
-        blue = (70, 150, 208)
+    if state in ("hot", "active"):
+        # 7.css thumb states: hover is a light blue hard-stop gradient
+        # (#eaf6fd 45% / #bee6fd) with the hover border #3c7fb1;
+        # active (dragging) uses #c4e5f6 45% / #98d1ef with #6d91ab.
+        # Both keep the grip dots and the white inner rim.
+        if state == "hot":
+            border = (60, 127, 177)
+            left, right = (234, 246, 253), (190, 230, 253)
+        else:
+            border = (109, 145, 171)
+            left, right = (196, 229, 246), (152, 209, 239)
         for x in range(1, w - 1):
-            c = mix(left, right, (x - 1) / max(1, w - 3))
+            c = left if (x - 1) / max(1, w - 3) < 0.45 else right
             pygame.draw.line(surf, c, (x, 1), (x, h - 2))
         pygame.draw.rect(surf, border, (0, 0, w, h), 1)
-        pygame.draw.line(surf, blue, (1, 0), (w - 2, 0))
-        pygame.draw.line(surf, blue, (1, h - 1), (w - 2, h - 1))
+        pygame.draw.rect(surf, (255, 255, 255, 204),
+                         (1, 1, w - 2, h - 2), 1)
+        if w >= 11 and h >= 14:
+            surf.blit(_scroll_grip_surface(),
+                      ((w - 9) // 2, (h - 10) // 2))
     else:
         border = (142, 143, 143)
         for x in range(1, w - 1):
@@ -2080,10 +2090,13 @@ class ForgeApp:
             surf.blit(scrollbar_track_surface(track.w, track.h),
                       track.topleft)
             thumb_rect = pygame.Rect(track.x, bar_y, track.w, bar_h)
-            hot = self._scroll_drag or \
-                thumb_rect.inflate(4, 0).collidepoint(mouse)
-            thumb = win7_scroll_thumb(track.w, bar_h,
-                                      "hot" if hot else "normal")
+            if self._scroll_drag:
+                tstate = "active"
+            elif thumb_rect.inflate(4, 0).collidepoint(mouse):
+                tstate = "hot"
+            else:
+                tstate = "normal"
+            thumb = win7_scroll_thumb(track.w, bar_h, tstate)
             surf.blit(thumb, (track.x, bar_y))
             for arrow, up in ((top_arrow, True), (bottom_arrow, False)):
                 astate = "hover" if arrow.collidepoint(mouse) else "normal"
@@ -2205,25 +2218,39 @@ class ForgeApp:
             ("speed", "Speed", self.stat_speed),
             ("time", "Elapsed", self.stat_time),
         )
-        for (key, rect), (kpi_key, caption, value) in zip(
-                self.kpi_rects, kpis):
+        caps = [TextCache.render(cap, 14, False, PAL["fg_soft"])
+                for _, cap, _ in kpis]
+        # Keep the four tiles uniform: captions sit beside the icons
+        # only when every caption fits inside its tile (Segoe UI is
+        # wider than the fallback font, so measure instead of guess).
+        beside = all(
+            rect.w >= 128 and cap.get_width() <= rect.w - 58
+            for (_, rect), cap in zip(self.kpi_rects, caps))
+        for (key, rect), (kpi_key, caption, value), cap in zip(
+                self.kpi_rects, kpis, caps):
             tile = glass_face_surface(
                 rect.w, rect.h, top=(255, 255, 255), bottom=(230, 242, 250),
                 edge=PAL["border"], radius=8, glossy=True, shadow=0,
                 alpha=236)
             surf.blit(tile, rect.topleft)
-            if rect.w >= 128:
+            cap_ink = TextCache.ink(caption, 14, False)
+            if rect.w < 128:
+                surf.blit(cap, (rect.x + 12, rect.y + 14))
+                vy = rect.y + 42
+            elif beside:
                 surf.blit(self.kpi_icons[kpi_key], (rect.x + 10, rect.y + 10))
-                cap_ink = TextCache.ink(caption, 14, False)
-                surf.blit(TextCache.render(caption, 14, False, PAL["fg_soft"]),
-                          (rect.x + 48, rect.y + 25 - cap_ink.h // 2
-                           - cap_ink.y))
+                surf.blit(cap, (rect.x + 48, rect.y + 25 - cap_ink.h // 2
+                                - cap_ink.y))
                 vy = rect.y + 50
             else:
-                surf.blit(TextCache.render(caption, 14, False, PAL["fg_soft"]),
-                          (rect.x + 12, rect.y + 14))
-                vy = rect.y + 42
-            vs = TextCache.render(value, 20, True, PAL["title_dark"])
+                surf.blit(self.kpi_icons[kpi_key], (rect.x + 10, rect.y + 8))
+                surf.blit(cap, (rect.x + 12, rect.y + 40))
+                vy = rect.y + 62
+            size = 20
+            vs = TextCache.render(value, size, True, PAL["title_dark"])
+            while size > 13 and vs.get_width() > rect.w - 24:
+                size -= 1
+                vs = TextCache.render(value, size, True, PAL["title_dark"])
             surf.blit(vs, (rect.x + 12, vy))
 
     # ------------------------------------------------------------------ #
